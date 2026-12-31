@@ -9,6 +9,10 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+enum class Stage { AWAKE, LIGHT, DEEP, REM }
+
+data class StageSpan(val start: Instant, val end: Instant, val stage: Stage)
+
 /** One night, filed under the date it ended. Null means that the watch did not record the value. */
 data class Night(
     val date: LocalDate,
@@ -23,6 +27,8 @@ data class Night(
     val lowestHeartRate: Int?,
     /** Overnight HRV in milliseconds. */
     val hrv: Int?,
+    /** In order of time, and empty when the watch gave no stages. */
+    val stages: List<StageSpan> = emptyList(),
 ) {
     /** Time asleep, or time in bed when the watch gave no stages. */
     val asleep: Duration get() = Duration.between(start, end).minus(awake ?: Duration.ZERO)
@@ -47,7 +53,29 @@ data class Activity(
     val calories: Int?,
 )
 
-data class HealthData(val nights: List<Night>, val days: List<Day>, val activities: List<Activity>)
+/**
+ * How a day went, by local clock time. The first three lists hold one average per five minutes, and null where
+ * the watch has no value.
+ */
+data class DayCurve(
+    val date: LocalDate,
+    val heartRate: List<Int?>,
+    val stress: List<Int?>,
+    val bodyBattery: List<Int?>,
+    /** Steps in each hour. Steps from before the first file of the day cannot be placed and are left out. */
+    val steps: List<Int>,
+) {
+    companion object {
+        const val SLOTS = 24 * 12
+    }
+}
+
+data class HealthData(
+    val nights: List<Night>,
+    val days: List<Day>,
+    val activities: List<Activity>,
+    val curves: List<DayCurve> = emptyList(),
+)
 
 /** Turns the files from the watch into nights, days and activities, newest first. */
 class HealthReader(private val zone: ZoneId) {
@@ -93,8 +121,48 @@ class HealthReader(private val zone: ZoneId) {
             nights.sortedByDescending { it.date },
             days.sortedByDescending { it.date },
             activities.values.sortedByDescending { it.start },
+            curves().sortedByDescending { it.date },
         )
     }
+
+    private fun curves(): List<DayCurve> {
+        val hearts = slots(heartRates)
+        val stresses = slots(stress)
+        val batteries = slots(bodyBattery)
+        val hourly = stepsByHour()
+        val empty = List<Int?>(DayCurve.SLOTS) { null }
+        return (hearts.keys + stresses.keys + batteries.keys + hourly.keys).map { date ->
+            DayCurve(
+                date, hearts[date] ?: empty, stresses[date] ?: empty, batteries[date] ?: empty,
+                hourly[date]?.toList() ?: List(24) { 0 },
+            )
+        }
+    }
+
+    private fun slots(samples: Map<Long, Int>): Map<LocalDate, List<Int?>> = samples.entries
+        .groupBy { dateOf(it.key) }
+        .mapValues { (_, ofDay) ->
+            val bySlot = ofDay.groupBy({ localTime(it.key).toSecondOfDay() / (24 * 3600 / DayCurve.SLOTS) }, { it.value })
+            List(DayCurve.SLOTS) { slot -> bySlot[slot]?.average()?.let { Math.round(it).toInt() } }
+        }
+
+    private fun stepsByHour(): Map<LocalDate, IntArray> = steps
+        .groupBy { dateOf(it.time - 1) }
+        .mapValues { (_, ofDay) ->
+            val hours = IntArray(24)
+            for (counts in ofDay.groupBy { it.activity }.values) {
+                var before: Steps? = null
+                for (count in counts.sortedBy { it.time }) {
+                    val last = before
+                    val added = count.total - (last?.total ?: 0)
+                    val hour = localTime(count.time - 1).hour
+                    // A large first count means that an earlier file with the details is missing.
+                    if (added > 0 && (last != null || added <= MAX_FIRST_STEPS || hour == 0)) hours[hour] += added.toInt()
+                    if (last == null || count.total > last.total) before = count
+                }
+            }
+            hours
+        }
 
     private fun addSleep(records: List<FitRecord>) {
         val stages = records.filter { it.message == SLEEP_STAGE }
@@ -112,11 +180,13 @@ class HealthReader(private val zone: ZoneId) {
 
     private fun toNight(sleep: Sleep): Night {
         val seconds = LongArray(5)
+        val spans = mutableListOf<StageSpan>()
         var from = sleep.start
         // Each stage record marks the end of its stage.
         for ((time, stage) in sleep.stages) {
             val until = time.coerceIn(sleep.start, sleep.end)
             if (stage in seconds.indices) seconds[stage] += maxOf(0, until - from)
+            STAGES[stage]?.takeIf { until > from }?.let { spans += StageSpan(GarminTime.toInstant(from), GarminTime.toInstant(until), it) }
             from = maxOf(from, until)
         }
         fun total(stage: Int) = if (sleep.stages.isEmpty()) null else Duration.ofSeconds(seconds[stage])
@@ -134,6 +204,7 @@ class HealthReader(private val zone: ZoneId) {
             averageHeartRate = overnight.takeIf { it.isNotEmpty() }?.average()?.let { Math.round(it).toInt() },
             lowestHeartRate = overnight.minOrNull(),
             hrv = hrvByDate[date],
+            stages = spans,
         )
     }
 
@@ -198,7 +269,11 @@ class HealthReader(private val zone: ZoneId) {
 
     private fun dateOf(garminSeconds: Long): LocalDate = GarminTime.toInstant(garminSeconds).atZone(zone).toLocalDate()
 
+    private fun localTime(garminSeconds: Long) = GarminTime.toInstant(garminSeconds).atZone(zone).toLocalTime()
+
     private companion object {
+        const val MAX_FIRST_STEPS = 500
+
         const val SESSION = 18
         const val EVENT = 21
         const val MONITORING = 55
@@ -214,5 +289,6 @@ class HealthReader(private val zone: ZoneId) {
         const val LIGHT = 2
         const val DEEP = 3
         const val REM = 4
+        val STAGES = mapOf(AWAKE to Stage.AWAKE, LIGHT to Stage.LIGHT, DEEP to Stage.DEEP, REM to Stage.REM)
     }
 }

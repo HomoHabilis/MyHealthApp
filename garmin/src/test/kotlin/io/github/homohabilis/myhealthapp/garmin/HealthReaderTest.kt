@@ -60,6 +60,8 @@ class HealthReaderTest {
         assertEquals(55, result.averageHeartRate)
         assertEquals(50, result.lowestHeartRate)
         assertEquals(47, result.hrv)
+        assertEquals(listOf(Stage.LIGHT, Stage.DEEP, Stage.AWAKE, Stage.REM), result.stages.map { it.stage })
+        assertEquals(Instant.parse("2026-12-30T23:30:00Z"), result.stages[1].start)
     }
 
     @Test
@@ -102,6 +104,24 @@ class HealthReaderTest {
         assertEquals(55, day.bodyBatteryLow)
         assertEquals(50, day.restingHeartRate)
         assertNull(day.steps)
+    }
+
+    @Test
+    fun `draws the day by local time`() {
+        fun count(at: String, total: Long) = arrayOf(time(at), Triple(5, ENUM, 6L), Triple(3, UINT32, total))
+        fun heart(at: String, rate: Long) = arrayOf(time(at), Triple(27, UINT8, rate))
+        val monitor = FitBuilder()
+            .record(55, *count("2026-12-31T14:30:00Z", 5000)) // earlier files are missing
+            .record(55, *count("2026-12-31T14:50:00Z", 5200))
+            .record(55, *count("2026-12-31T15:30:00Z", 5500))
+            .record(55, *heart("2026-12-31T11:01:00Z", 60))
+            .record(55, *heart("2026-12-31T11:03:00Z", 70))
+        val curve = read(FileType.MONITOR to monitor).curves.single()
+        assertEquals(200, curve.steps[15])
+        assertEquals(300, curve.steps[16])
+        assertEquals(500, curve.steps.sum())
+        assertEquals(65, curve.heartRate[12 * 12])
+        assertEquals(1, curve.heartRate.count { it != null })
     }
 
     @Test

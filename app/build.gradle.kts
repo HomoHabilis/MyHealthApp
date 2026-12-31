@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.homohabilis.myhealthapp"
         minSdk = 34
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6"
+        versionCode = 7
+        versionName = "0.7"
     }
 
     // The build workflow sets this, so that every build is signed with the same key and installs as an update.
@@ -35,4 +35,5 @@ kotlin {
 dependencies {
     implementation(project(":garmin"))
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // the phone brings its own copy
 }
