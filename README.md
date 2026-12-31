@@ -14,7 +14,7 @@ A personal Android app that reads health data straight from a Garmin Forerunner 
 ## Install
 
 1. Open the latest successful run under **Actions > Build**, download **MyHealthApp**, and unzip it on the phone. GitHub asks you to sign in.
-2. Open `app-debug.apk` and allow the install. Android 14 or newer is required, and the phone needs a screen lock.
+2. Open `app-debug.apk` and allow the install. Android 14 or newer is required, and the phone needs a screen lock. If Play Protect says it has not seen the developer before, choose **Install anyway**.
 
 If Android refuses a later version because its signature differs, uninstall the app first. That deletes its stored data, which it can then download again as far as the watch still holds it.
 
