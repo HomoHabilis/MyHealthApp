@@ -262,6 +262,14 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
             session?.startSync()
         }
 
+        override fun onLinkRefused(inUse: Boolean) {
+            val message =
+                if (inUse) "Another app is holding the watch. In Android's settings, take the \"Nearby devices\" permission away " +
+                    "from Garmin Connect, turn Bluetooth off and on, and try again."
+                else "The watch did not let this app in."
+            handler.post { finish(message, false) }
+        }
+
         override fun wants(file: WatchFile) = !store.has(file)
 
         override fun onProgress(done: Int, total: Int, file: WatchFile, percent: Int) =

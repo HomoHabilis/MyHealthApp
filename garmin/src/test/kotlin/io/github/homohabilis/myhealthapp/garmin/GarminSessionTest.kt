@@ -27,6 +27,7 @@ class GarminSessionTest {
         var ready: String? = null
         var result: SyncResult? = null
         var failure: String? = null
+        var refusedInUse: Boolean? = null
         // Packets are queued, as over real Bluetooth, so answers never arrive in the middle of a call.
         private val inbox = ArrayDeque<() -> Unit>()
         val session = GarminSession(
@@ -47,6 +48,7 @@ class GarminSessionTest {
         }
 
         override fun onReady(watchName: String) { ready = watchName }
+        override fun onLinkRefused(inUse: Boolean) { refusedInUse = inUse }
         override fun wants(file: WatchFile) = file.key !in stored
         override fun onProgress(done: Int, total: Int, file: WatchFile, percent: Int) = Unit
         override fun onFile(file: WatchFile, content: ByteArray) { files += file to content }
@@ -71,6 +73,14 @@ class GarminSessionTest {
         assertEquals(listOf("Pixel", "Google", "Pixel 11 Pro"), List(3) { reader.string() })
         assertEquals(1, reader.u8())
         assertFalse(phone.log.any { "123456" in it }) // the unit number stays out of the log
+    }
+
+    @Test
+    fun `reports that another app holds the watch`() {
+        val phone = Phone(watch().apply { linkStatus = 3 }).run { start() }
+        assertEquals(true, phone.refusedInUse)
+        assertEquals(null, phone.ready)
+        assertEquals(false, Phone(watch().apply { linkStatus = 4 }).run { start() }.refusedInUse)
     }
 
     @Test

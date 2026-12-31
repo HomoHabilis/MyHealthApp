@@ -30,6 +30,9 @@ class GarminSession(
         /** The watch finished its introduction and [startSync] may be called. */
         fun onReady(watchName: String)
 
+        /** The watch does not let this app in. [inUse] means that another app, such as Garmin Connect, holds the link. */
+        fun onLinkRefused(inUse: Boolean)
+
         /** Return false for files that are already stored with the same size. */
         fun wants(file: WatchFile): Boolean
         fun onProgress(done: Int, total: Int, file: WatchFile, percent: Int)
@@ -112,6 +115,7 @@ class GarminSession(
                 if (service != SERVICE_GFDI) return
                 if (status != 0) {
                     log("The watch refused the message link (status $status)")
+                    listener.onLinkRefused(inUse = status == LINK_IN_USE)
                     return
                 }
                 gfdiHandle = reader.u8()
@@ -354,6 +358,7 @@ class GarminSession(
         const val LINK_REGISTER_REQUEST = 0
         const val LINK_REGISTER_RESPONSE = 1
         const val LINK_CLOSE_RESPONSE = 3
+        const val LINK_IN_USE = 3 // status of a register response
         const val LINK_CLOSE_ALL_REQUEST = 5
         const val LINK_CLOSE_ALL_RESPONSE = 6
         const val SERVICE_GFDI = 1

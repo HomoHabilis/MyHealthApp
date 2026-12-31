@@ -9,6 +9,7 @@ class FakeWatch(private val files: Map<WatchFile, ByteArray>, private val packet
     lateinit var toPhone: (ByteArray) -> Unit
     val received = mutableListOf<GfdiMessage>()
     var corruptChunk = -1
+    var linkStatus = 0
 
     private val decoder = CobsDecoder()
     private var sending: ByteArray? = null
@@ -34,6 +35,7 @@ class FakeWatch(private val files: Map<WatchFile, ByteArray>, private val packet
                 5 -> toPhone(Writer().u8(0).u8(6).u64(client).u16(0).u8(0).toByteArray())
                 0 -> {
                     check(reader.u16() == 1)
+                    if (linkStatus != 0) return toPhone(Writer().u8(0).u8(1).u64(client).u16(1).u8(linkStatus).toByteArray())
                     toPhone(Writer().u8(0).u8(1).u64(client).u16(1).u8(0).u8(HANDLE).u8(0).toByteArray())
                     send(MessageType.DEVICE_INFORMATION) {
                         u16(150).u16(3992).u32(123456).u16(2024).u16(375)

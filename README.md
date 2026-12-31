@@ -20,7 +20,7 @@ If Android refuses a later version because its signature differs, uninstall the 
 
 ## First sync
 
-1. Sync the watch once with Garmin Connect, then disable the Garmin Connect app in Android's settings. The watch talks to one app at a time.
+1. Sync the watch once with Garmin Connect, then open its **App info > Permissions > Nearby devices** in Android's settings and choose **Don't allow**. Turn Bluetooth off and on. The watch gives its sync link to one app at a time. Allow the permission again to go back to Garmin Connect.
 2. Open MyHealthApp and tap **Connect watch**. If the watch is not paired with the phone yet, open **Phone > Pair Phone** in the watch's settings.
 3. Keep the app open and the watch close. The first sync can take long. If it stops, sync again: files that arrived are kept.
 

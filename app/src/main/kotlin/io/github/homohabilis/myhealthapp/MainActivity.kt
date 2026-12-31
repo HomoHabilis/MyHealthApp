@@ -84,7 +84,7 @@ class MainActivity : Activity(), WatchSync.Events {
 
     private fun buildScreen(): View {
         val padding = (20 * resources.displayMetrics.density).toInt()
-        status = text("Disable Garmin Connect, then connect your watch.")
+        status = text("Stop Garmin Connect from using Bluetooth, then connect your watch.")
         syncButton = Button(this).apply {
             setText(if (savedAddress() == null) "Connect watch" else "Sync now")
             setOnClickListener { onSyncPressed() }
@@ -100,7 +100,7 @@ class MainActivity : Activity(), WatchSync.Events {
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            for (view in listOf(text("MyHealthApp", 26f, bold = true), status, syncButton, results, otherWatch, shareLog)) addView(view)
+            for (view in listOf(status, syncButton, results, otherWatch, shareLog)) addView(view)
         }
         return ScrollView(this).apply {
             addView(column)
