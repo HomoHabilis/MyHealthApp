@@ -45,6 +45,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
     private var input: BluetoothGattCharacteristic? = null
     private val outbox = ArrayDeque<ByteArray>()
     private var writing = false
+    private var discovering = false
     private var packetSize = 20
     private var attempts = 0
     private var waitingForBond = false
@@ -119,6 +120,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         session = null
         outbox.clear()
         writing = false
+        discovering = false
         output = null
         input = null
         gatt?.disconnect()
@@ -137,7 +139,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
             events.onLog("Connection state $state, status $status")
             if (state == BluetoothProfile.STATE_CONNECTED) {
                 restartTimeout()
-                if (!connection.requestMtu(MTU)) connection.discoverServices()
+                if (!connection.requestMtu(MTU)) discover(connection)
             } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                 val wasTalking = session != null
                 closeGatt()
@@ -155,11 +157,12 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
             if (status == BluetoothGatt.GATT_SUCCESS) packetSize = (mtu - 3).coerceIn(20, 512)
             events.onLog("Packet size $packetSize")
             session?.maxPacketSize = packetSize
-            if (session == null) connection.discoverServices()
+            discover(connection)
         }
 
         override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) {
-            if (connection !== gatt || session != null) return
+            if (connection !== gatt || input != null) return
+            events.onLog("Services found, status $status")
             val service = connection.getService(garminUuid(SERVICE))
             for (id in FIRST_INPUT..LAST_INPUT) {
                 val from = service?.getCharacteristic(garminUuid(id)) ?: continue
@@ -176,8 +179,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
             }
             connection.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
             connection.setCharacteristicNotification(source, true)
-            val started = connection.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-            if (started != BluetoothStatusCodes.SUCCESS) finish("Could not listen to the watch (code $started).", false)
+            listen(connection, descriptor)
         }
 
         override fun onDescriptorWrite(connection: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
@@ -201,6 +203,24 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
             if (connection !== gatt) return
             writing = false
             if (status == BluetoothGatt.GATT_SUCCESS) writeNext() else finish("Sending to the watch failed (code $status).", false)
+        }
+    }
+
+    /** The packet size can be reported more than once per connection, so this must start only one search. */
+    private fun discover(connection: BluetoothGatt) {
+        if (discovering) return
+        discovering = true
+        if (!connection.discoverServices()) finish("Could not look up the watch's services.", false)
+    }
+
+    /** Tries again while Android is busy with another request. The timeout ends it if that never clears. */
+    private fun listen(connection: BluetoothGatt, descriptor: BluetoothGattDescriptor) {
+        if (connection !== gatt) return
+        when (val code = connection.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)) {
+            BluetoothStatusCodes.SUCCESS -> events.onLog("Listening to the watch")
+            BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY ->
+                handler.postDelayed({ listen(connection, descriptor) }, LISTEN_RETRY_DELAY)
+            else -> finish("Could not listen to the watch (code $code).", false)
         }
     }
 
@@ -283,6 +303,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         const val MAX_ATTEMPTS = 3
         const val RETRY_DELAY = 1_000L
         const val BUSY_DELAY = 10L
+        const val LISTEN_RETRY_DELAY = 100L
         const val FAREWELL_DELAY = 500L
         const val ANSWER_TIMEOUT = 30_000L
         const val CONNECT_TIMEOUT = 45_000L
