@@ -294,7 +294,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         override fun onSyncFinished(result: SyncResult) {
             val damaged = if (result.damaged > 0) ", ${result.damaged} unreadable" else ""
             // Leaves time to send the last message.
-            handler.postDelayed({ finish("Synced: ${result.received} new files, ${result.skipped} already here$damaged.", true) }, FAREWELL_DELAY)
+            handler.postDelayed({ finish("Synced: ${result.received} new, ${result.skipped} already here$damaged.", true) }, FAREWELL_DELAY)
         }
 
         override fun onSyncFailed(reason: String) {
