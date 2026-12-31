@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+*.apk
+*.jks
+*.keystore
+# Health data must never reach this public repository
+*.fit
