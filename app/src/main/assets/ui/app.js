@@ -340,7 +340,7 @@ const App = (() => {
   })), element('<p class="note">Saved with the time now. Tap an entry on the Today page to change it.</p>'));
 
   function pressureSheet() {
-    const form = element(`<form><div class="fields">${[['sys', 'Upper'], ['dia', 'Lower'], ['pulse', 'Pulse']].map(([id, name]) => `<label>${name}<input name="${id}" inputmode="numeric" pattern="[0-9]*" maxlength="3" autocomplete="off"></label>`).join('')}</div>
+    const form = element(`<form><div class="fields">${[['sys', 'Upper (SYS)'], ['dia', 'Lower (DIA)'], ['pulse', 'Pulse']].map(([id, name]) => `<label>${name}<input name="${id}" inputmode="numeric" pattern="[0-9]*" maxlength="3" autocomplete="off"></label>`).join('')}</div>
       <p class="error" hidden>Please check these numbers. The upper one must be larger than the lower one. Pulse is optional.</p><button class="wide">Save</button></form>`);
     form.onsubmit = event => {
       event.preventDefault();
