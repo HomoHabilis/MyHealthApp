@@ -8,6 +8,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      DEBUG_KEYSTORE: /home/runner/signing/debug.keystore
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -21,8 +23,14 @@ jobs:
       # The cache keeps that key only for a while. A repository secret should replace it before long-term use.
       - uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
+          path: ${{ env.DEBUG_KEYSTORE }}
           key: debug-keystore-v1
+      - name: Create the signing key if there is none, and show its fingerprint
+        run: |
+          mkdir -p "$(dirname "$DEBUG_KEYSTORE")"
+          [ -f "$DEBUG_KEYSTORE" ] || keytool -genkeypair -keystore "$DEBUG_KEYSTORE" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          keytool -list -keystore "$DEBUG_KEYSTORE" -storepass android | grep SHA-256
       - run: gradle :garmin:test :app:lintDebug :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:

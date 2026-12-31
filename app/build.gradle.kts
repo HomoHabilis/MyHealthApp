@@ -13,8 +13,13 @@ android {
         applicationId = "io.github.homohabilis.myhealthapp"
         minSdk = 34
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.5"
+    }
+
+    // The build workflow sets this, so that every build is signed with the same key and installs as an update.
+    System.getenv("DEBUG_KEYSTORE")?.let { path ->
+        signingConfigs.getByName("debug") { storeFile = file(path) }
     }
 
     compileOptions {
