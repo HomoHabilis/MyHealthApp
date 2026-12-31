@@ -11,6 +11,9 @@ class FakeWatch(private val files: Map<WatchFile, ByteArray>, private val packet
     var corruptChunk = -1
     var linkStatus = 0
 
+    /** A real Forerunner 255 numbers its messages once both sides are introduced. */
+    private var number: Int? = null
+
     private val decoder = CobsDecoder()
     private var sending: ByteArray? = null
     private var position = 0
@@ -53,7 +56,10 @@ class FakeWatch(private val files: Map<WatchFile, ByteArray>, private val packet
         received += message
         val reader = message.reader()
         when (message.type) {
-            MessageType.CONFIGURATION -> check(reader.u8() == reader.remaining)
+            MessageType.CONFIGURATION -> {
+                check(reader.u8() == reader.remaining)
+                number = 0
+            }
             MessageType.SUPPORTED_FILE_TYPES -> answer(message.type) { u8(1).u8(128).u8(32).string("FIT_TYPE_32") }
             MessageType.DOWNLOAD_REQUEST -> {
                 val index = reader.u16()
@@ -95,7 +101,9 @@ class FakeWatch(private val files: Map<WatchFile, ByteArray>, private val packet
     private fun answer(type: Int, extra: Writer.() -> Unit) = send(GfdiMessage.response(type, Status.ACK, extra))
 
     private fun send(message: GfdiMessage) {
-        val encoded = CobsEncoder.encode(message.toBytes())
+        val type = number?.let { 0x8000 or (it shl 8) or (message.type - MessageType.RESPONSE) } ?: message.type
+        number = number?.let { (it + 1) % 32 }
+        val encoded = CobsEncoder.encode(GfdiMessage(type, message.payload).toBytes())
         for (part in encoded.toList().chunked(packetSize - 1)) toPhone(byteArrayOf(HANDLE.toByte()) + part.toByteArray())
     }
 

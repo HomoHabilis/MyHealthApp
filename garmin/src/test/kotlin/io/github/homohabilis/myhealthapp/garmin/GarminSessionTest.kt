@@ -145,6 +145,14 @@ class GarminSessionTest {
     }
 
     @Test
+    fun `reads numbered message types`() {
+        // Recorded from a Forerunner 255 with firmware 29.52.
+        val expected = mapOf(33332 to MessageType.CURRENT_TIME_REQUEST, 34091 to MessageType.PROTOBUF_REQUEST,
+            36644 to MessageType.NOTIFICATION_SUBSCRIPTION, 37892 to MessageType.FILE_TRANSFER_DATA)
+        for ((field, type) in expected) assertEquals(type, GfdiMessage.parse(GfdiMessage(field, ByteArray(0)).toBytes()).type)
+    }
+
+    @Test
     fun `survives garbage`() {
         val phone = Phone(watch()).run { start() }
         phone.run {

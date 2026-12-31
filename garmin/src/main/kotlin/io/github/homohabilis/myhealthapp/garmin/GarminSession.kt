@@ -47,6 +47,10 @@ class GarminSession(
     /** Largest packet the connection accepts, which is the negotiated MTU minus 3. */
     var maxPacketSize = 20
 
+    /** Grows with every new part of a file. If it stands still, the sync is stuck even if the watch keeps talking. */
+    var bytesReceived = 0L
+        private set
+
     val isSyncing get() = sync != null
 
     private class Download(val file: WatchFile?) {
@@ -269,6 +273,7 @@ class GarminSession(
         data.copyInto(content, download.position)
         download.position += data.size
         download.crc = running
+        bytesReceived += data.size
         answerData(TRANSFER_OK, offset)
 
         download.file?.let { file ->

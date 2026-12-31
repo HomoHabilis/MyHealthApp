@@ -195,8 +195,11 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
 
         override fun onCharacteristicChanged(connection: BluetoothGatt, source: BluetoothGattCharacteristic, value: ByteArray) {
             if (connection !== gatt || source.uuid != input?.uuid) return
-            restartTimeout()
-            session?.onPacket(value)
+            val session = session ?: return
+            val before = session.bytesReceived
+            session.onPacket(value)
+            // Not on every packet: a watch that waits for an answer repeats its messages forever.
+            if (gatt != null && session.bytesReceived != before) restartTimeout()
         }
 
         override fun onCharacteristicWrite(connection: BluetoothGatt, target: BluetoothGattCharacteristic, status: Int) {
@@ -258,6 +261,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
 
     private inner class SessionEvents : GarminSession.Listener {
         override fun onReady(watchName: String) {
+            restartTimeout()
             events.onStatus("Looking for new data on $watchName")
             session?.startSync()
         }

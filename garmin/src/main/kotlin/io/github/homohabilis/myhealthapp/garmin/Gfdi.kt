@@ -59,8 +59,14 @@ class GfdiMessage(val type: Int, val payload: ByteArray) {
             if (length != raw.size) throw ProtocolException("Message length $length, received ${raw.size}")
             val expected = Reader(raw, raw.size - 2).u16()
             if (Crc16.compute(raw, 0, raw.size - 2) != expected) throw ProtocolException("Message checksum mismatch")
-            return GfdiMessage(reader.u16(), raw.copyOfRange(4, raw.size - 2))
+            return GfdiMessage(typeOf(reader.u16()), raw.copyOfRange(4, raw.size - 2))
         }
+
+        /**
+         * Once introduced, newer watches number their messages: the high bit is set, the low byte is the message
+         * type minus 5000, and the bits between them count up. Answers name the plain type, as in Gadgetbridge.
+         */
+        private fun typeOf(field: Int) = if (field and 0x8000 != 0) MessageType.RESPONSE + (field and 0xFF) else field
 
         fun response(to: Int, status: Int, extra: Writer.() -> Unit = {}) =
             GfdiMessage(MessageType.RESPONSE, Writer().u16(to).u8(status).apply(extra).toByteArray())
