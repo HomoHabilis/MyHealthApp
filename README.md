@@ -7,7 +7,7 @@ A personal Android app that reads health data straight from a Garmin Forerunner 
 ## Privacy
 
 - The app has no internet permission, so Android does not let it send data anywhere.
-- Files are encrypted with a key in the phone's secure hardware that works only while the phone is unlocked.
+- Files are encrypted with a key in the phone's secure hardware that works for 30 minutes after a fingerprint, strong face unlock or PIN. Unlocking the phone counts. Otherwise the app asks. Removing the phone's screen lock destroys the key and makes the stored data unreadable.
 - Android backups are off. Uninstalling the app deletes its data.
 - The technical log lists connection steps, file types and sizes, and no health values.
 

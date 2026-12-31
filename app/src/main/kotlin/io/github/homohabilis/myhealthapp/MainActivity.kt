@@ -16,7 +16,11 @@ import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Build
+import android.hardware.biometrics.BiometricManager.Authenticators
+import android.hardware.biometrics.BiometricPrompt
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.security.keystore.UserNotAuthenticatedException
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -50,6 +54,8 @@ class MainActivity : Activity(), WatchSync.Events {
     private val log = ArrayDeque<String>()
     private var visible = false
     private var pageReady = false
+    private var unlocking = false
+    private var unlockDeclined = false
     private var status = "" to false
 
     private val settings by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
@@ -57,8 +63,8 @@ class MainActivity : Activity(), WatchSync.Events {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         vault = Vault(applicationContext)
-        store = HealthStore(File(filesDir, "watch"), vault)
-        journal = Journal(File(filesDir, "journal"), vault)
+        store = HealthStore(SealedFolder(File(filesDir, "watch"), vault, ::onLog))
+        journal = Journal(SealedFolder(File(filesDir, "journal"), vault, ::onLog))
         sync = WatchSync(applicationContext, store, this)
         setRecentsScreenshotEnabled(false) // keeps health data out of the recent apps screen
         setContentView(buildScreen())
@@ -74,6 +80,7 @@ class MainActivity : Activity(), WatchSync.Events {
     override fun onStop() {
         super.onStop()
         visible = false
+        if (!unlocking) unlockDeclined = false // asks again the next time the app opens
         run("App.clear()")
         vault.forgetKeys()
     }
@@ -131,6 +138,12 @@ class MainActivity : Activity(), WatchSync.Events {
         }
 
         @JavascriptInterface
+        fun retry() = runOnUiThread {
+            unlockDeclined = false
+            showStoredData()
+        }
+
+        @JavascriptInterface
         fun sync() = runOnUiThread { if (!status.second) onSyncPressed() }
 
         @JavascriptInterface
@@ -149,7 +162,7 @@ class MainActivity : Activity(), WatchSync.Events {
         }
 
         @JavascriptInterface
-        fun deleteEntry(id: String) = changeJournal { journal.delete(journal.load().first { it.id == id }) }
+        fun deleteEntry(id: String) = changeJournal { journal.delete(id) }
     }
 
     private fun run(script: String) {
@@ -262,8 +275,11 @@ class MainActivity : Activity(), WatchSync.Events {
         reader.execute {
             runCatching(change).onFailure {
                 onLog("Changing an entry failed: ${it.javaClass.simpleName}")
-                val message = if (it is Vault.NoScreenLockException) "Set a screen lock on the phone first. The encryption depends on it."
-                else "Could not save the entry."
+                val message = when (it) {
+                    is Vault.NoScreenLockException -> "Set a screen lock on the phone first. The encryption depends on it."
+                    is UserNotAuthenticatedException -> "Unlock the app and try again."
+                    else -> "Could not save the entry."
+                }
                 runOnUiThread { setStatus(message, status.second) }
             }
         }
@@ -273,15 +289,40 @@ class MainActivity : Activity(), WatchSync.Events {
     private fun showStoredData() {
         if (reader.isShutdown || !pageReady || !visible) return
         reader.execute {
-            val loaded = runCatching { HealthJson.write(store.load(), journal.load()).toString() }
+            val loaded = runCatching { HealthJson.write(store.load(), journal.load()).put("waiting", journal.waiting).toString() }
             runOnUiThread {
                 // The answer can arrive after the app left the screen.
                 if (visible) loaded.onSuccess { run("App.setData($it)") }.onFailure {
-                    onLog("Reading stored data failed: ${it.javaClass.simpleName}")
-                    setStatus("Could not read the stored data.", status.second)
+                    if (it is UserNotAuthenticatedException) return@onFailure askToUnlock()
+                    onLog("Reading stored data failed: ${it.javaClass.simpleName} ${it.stackTrace.firstOrNull { line -> packageName in line.className }}")
+                    run("App.setProblem('error')")
                 }
             }
         }
+    }
+
+    /** Asks once by itself. After that, the page offers a button. */
+    private fun askToUnlock() {
+        run("App.setProblem('locked')")
+        if (unlocking || unlockDeclined) return
+        unlocking = true
+        BiometricPrompt.Builder(this)
+            .setTitle("Unlock MyHealthApp")
+            .setSubtitle("Your health data is encrypted")
+            .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
+            .build()
+            .authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    unlocking = false
+                    showStoredData()
+                }
+
+                override fun onAuthenticationError(code: Int, message: CharSequence?) {
+                    onLog("Unlocking ended with code $code")
+                    unlocking = false
+                    unlockDeclined = true
+                }
+            })
     }
 
     private companion object {

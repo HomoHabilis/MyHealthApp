@@ -8,40 +8,22 @@ import io.github.homohabilis.myhealthapp.garmin.FitFile
 import io.github.homohabilis.myhealthapp.garmin.HealthData
 import io.github.homohabilis.myhealthapp.garmin.HealthReader
 import io.github.homohabilis.myhealthapp.garmin.WatchFile
-import java.io.File
-import java.io.IOException
 import java.time.ZoneId
 
 /** Keeps the original files from the watch, each one encrypted. */
-class HealthStore(private val directory: File, private val vault: Vault) {
-    init {
-        directory.mkdirs()
-    }
+class HealthStore(private val folder: SealedFolder) {
+    /** Unreadable files count as missing, so that the next sync downloads them again. */
+    fun has(file: WatchFile): Boolean = folder.has(file.key, file.size)
 
-    fun has(file: WatchFile): Boolean {
-        val stored = File(directory, file.key)
-        return stored.exists() && vault.plainSize(stored.length()) == file.size
-    }
+    fun save(file: WatchFile, content: ByteArray) = folder.write(file.key, content)
 
-    fun save(file: WatchFile, content: ByteArray) {
-        val temporary = File(directory, "${file.key}$TEMPORARY")
-        temporary.writeBytes(vault.seal(file.key, content))
-        if (!temporary.renameTo(File(directory, file.key))) throw IOException("Could not store ${file.type}")
-    }
-
-    /** Works only while the phone is unlocked. */
+    /** Works only after the person unlocked the phone or the app. */
     fun load(): HealthData {
         val reader = HealthReader(ZoneId.systemDefault())
-        for (file in directory.listFiles().orEmpty().sortedBy { it.name }) {
-            if (file.name.endsWith(TEMPORARY)) continue
-            val type = FileType.entries.firstOrNull { file.name.startsWith("${it.name}_") } ?: continue
-            if (type == FileType.METRICS) continue // not used yet
-            reader.add(type, FitFile.parse(vault.open(file.name, file.readBytes())))
+        folder.readAll { name, content ->
+            val type = FileType.entries.firstOrNull { name.startsWith("${it.name}_") }
+            if (type != null && type != FileType.METRICS) reader.add(type, FitFile.parse(content)) // metrics are not used yet
         }
         return reader.read()
-    }
-
-    private companion object {
-        const val TEMPORARY = ".tmp"
     }
 }

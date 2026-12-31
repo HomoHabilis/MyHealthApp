@@ -6,6 +6,7 @@ const App = (() => {
   const $ = id => document.getElementById(id);
   const phone = (name, ...args) => { if (window.Phone) window.Phone[name](...args); };
   const ICONS = {
+    lock: '<path d="M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3"/>',
     today: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>',
     sleep: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.500 10.500Z"/>',
     trends: '<path d="M4 19h16M6.500 15V11M12 15V5M17.500 15V8"/>',
@@ -25,7 +26,7 @@ const App = (() => {
   const SPORTS = { 0: 'Workout', 1: 'Running', 2: 'Cycling', 4: 'Fitness equipment', 5: 'Swimming', 10: 'Training', 11: 'Walking', 13: 'Skiing', 15: 'Rowing', 17: 'Hiking' };
   const TABS = [['today', 'Today'], ['sleep', 'Sleep'], ['trends', 'Trends'], ['insights', 'Insights']];
 
-  let real = null, sample = null, tab = 'today', range = 30, nightDate = null;
+  let real = null, problem = null, sample = null, tab = 'today', range = 30, nightDate = null;
   const data = () => sample ?? real;
 
   // Words
@@ -380,13 +381,18 @@ const App = (() => {
     const page = $('page'), top = page.scrollTop;
     $('title').textContent = tab === 'today' && data()?.days[0] ? nameOfDay(data().days[0].date) : TABS.find(t => t[0] === tab)[1];
     [...$('tabs').children].forEach((button, i) => { if (TABS[i][0] === tab) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
-    if (!data()) { page.replaceChildren(); return; }
+    if (!data()) {
+      page.replaceChildren(...(problem === 'locked' ? [empty('lock', 'Your health data is locked', 'Use your fingerprint, face or PIN to open it.', 'Unlock', () => phone('retry'))]
+        : problem ? [empty('lock', 'Could not read your data', 'Nothing was deleted. Try again, and if it keeps failing, share the technical log from the menu above.', 'Try again', () => phone('retry'))] : []));
+      return;
+    }
     const parts = { today: todayPage, sleep: sleepPage, trends: trendsPage, insights: insightsPage }[tab]();
     if (sample) {
       const banner = element('<div class="banner"><span><b>Sample data.</b> These are invented numbers, not yours.</span><button class="link">Show mine</button></div>');
       banner.lastChild.onclick = () => showSample(false);
       parts.unshift(banner);
     }
+    if (!sample && real.waiting) parts.unshift(element(`<div class="banner"><span><b>${real.waiting} older ${real.waiting === 1 ? 'entry is' : 'entries are'} still locked.</b> Lock your phone, unlock it with your PIN and open the app again.</span></div>`));
     page.replaceChildren(...parts);
     page.scrollTop = keepScroll ? top : 0;
   }
@@ -408,10 +414,12 @@ const App = (() => {
   start();
 
   return {
-    setData(value) { real = value; render(true); },
+    setData(value) { real = value; problem = null; render(true); },
+    /** 'locked' or 'error': says why there is no data. */
+    setProblem(kind) { real = null; problem = kind; render(); },
     setStatus(text, busy) { $('status').textContent = text; $('sync').disabled = busy; $('sync').classList.toggle('busy', busy); },
     /** Removes health data from the page when the app leaves the screen. */
-    clear() { real = null; closeSheet(); if (!sample) $('page').replaceChildren(); },
+    clear() { real = null; problem = null; closeSheet(); if (!sample) $('page').replaceChildren(); },
     /** Returns true when the back gesture was used up here. */
     back() {
       if (!$('sheet').hidden) { closeSheet(); return true; }
