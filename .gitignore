@@ -11,3 +11,4 @@ local.properties
 watch/bin/
 watch/developer_key.der
 key.pem
+app/src/main/assets/watch/

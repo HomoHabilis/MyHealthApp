@@ -168,6 +168,9 @@ class MainActivity : Activity(), WatchSync.Events {
         fun sync() = runOnUiThread { if (!status.second) onSyncPressed() }
 
         @JavascriptInterface
+        fun installWatchApp() = runOnUiThread { if (!status.second) onInstallPressed() }
+
+        @JavascriptInterface
         fun chooseWatch() = runOnUiThread { if (!status.second) withBluetooth(this@MainActivity::chooseWatch) }
 
         /** Answers at once, on the page's own thread. */
@@ -218,6 +221,12 @@ class MainActivity : Activity(), WatchSync.Events {
     private fun onSyncPressed() = withBluetooth {
         val address = savedAddress()
         if (address == null) chooseWatch() else startSync(bluetooth().getRemoteDevice(address))
+    }
+
+    private fun onInstallPressed() = withBluetooth {
+        val address = savedAddress()
+        if (address == null) setStatus("Connect your watch first, with the sync button.")
+        else startSync(bluetooth().getRemoteDevice(address), assets.open(WATCH_APP).use { it.readBytes() })
     }
 
     private fun withBluetooth(action: () -> Unit) {
@@ -273,11 +282,11 @@ class MainActivity : Activity(), WatchSync.Events {
         if (resultCode == RESULT_OK && device != null) startSync(device) else setStatus("No watch chosen.")
     }
 
-    private fun startSync(device: BluetoothDevice) {
+    private fun startSync(device: BluetoothDevice, app: ByteArray? = null) {
         settings.edit().putString(WATCH_ADDRESS, device.address).apply()
         setStatus("Connecting to the watch", busy = true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        sync.start(device)
+        sync.start(device, app)
     }
 
     private fun savedAddress() = settings.getString(WATCH_ADDRESS, null)
@@ -450,6 +459,7 @@ class MainActivity : Activity(), WatchSync.Events {
         const val REQUEST_EXPORT = 3
         const val GARMIN_ACCOUNT = "https://www.garmin.com/account/datamanagement/"
         const val WATCH_ADDRESS = "watch-address"
+        const val WATCH_APP = "watch/MyHealthApp.prg"
         const val WATCH_PATIENCE = 20L
         const val MAX_LOG_LINES = 1000
         const val LIGHT_BARS =

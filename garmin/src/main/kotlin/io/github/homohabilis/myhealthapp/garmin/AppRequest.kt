@@ -59,7 +59,7 @@ class AppRequest private constructor(val url: String, val body: ByteArray, val w
         } else {
             response.number(1, OK).number(2, if (content != null) 200 else 503)
             if (content != null) response.bytes(3, content)
-            response.number(6, JSON)
+            response.number(5, 0) // not compressed
         }
         return ProtoWriter().bytes(HTTP_SERVICE, ProtoWriter().bytes(RESPONSE, response.toByteArray()).toByteArray()).toByteArray()
     }
@@ -70,7 +70,6 @@ class AppRequest private constructor(val url: String, val body: ByteArray, val w
         private const val RESPONSE = 2
         private const val OK = 100
         private const val TOO_LARGE = 402
-        private const val JSON = 0
 
         /** Whether a message that starts like this can be a web request, which decides about keeping its first part. */
         fun mayStart(data: ByteArray) = data.isNotEmpty() && data[0].toInt() == HTTP_SERVICE * 8 + 2

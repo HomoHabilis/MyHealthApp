@@ -488,9 +488,17 @@ const App = (() => {
     openSheet('More', options([
       [sample ? 'Show my data' : 'Show sample data', sample ? '' : 'See what builds up', () => { closeSheet(); showSample(!sample); }],
       ['Import Garmin history', 'From your data export', importSheet],
+      ['Install the watch app', 'Forerunner 255', installSheet],
       ['Choose another watch', '', () => { closeSheet(); phone('chooseWatch'); }],
       ['Share technical log', 'No health values', () => { closeSheet(); phone('shareLog'); }],
     ]));
+  }
+
+  function installSheet() {
+    const start = element('<button class="wide">Copy it to the watch</button>');
+    start.onclick = () => { closeSheet(); phone('installWatchApp'); };
+    openSheet('Install the watch app', element('<p>Log water, drinks and blood pressure on your wrist, with charts and your insights. Keep the watch close and this app open until it says that it is done.</p>'), start,
+      element('<p class="note">Do this again after an update of this app. Entries on the watch reach this app while it is open, after a sync.</p>'));
   }
 
   function importSheet() {

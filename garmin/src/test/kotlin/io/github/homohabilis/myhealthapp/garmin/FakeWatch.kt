@@ -10,6 +10,8 @@ class FakeWatch(private val files: Map<WatchFile, ByteArray>, private val packet
     val received = mutableListOf<GfdiMessage>()
     var corruptChunk = -1
     var linkStatus = 0
+    var createStatus = 0
+    var app: ByteArray? = null
 
     /** A real Forerunner 255 numbers its messages once both sides are introduced. */
     private var number: Int? = null
@@ -70,6 +72,26 @@ class FakeWatch(private val files: Map<WatchFile, ByteArray>, private val packet
                 crc = 0
                 answer(message.type) { u8(0).u32(content.size.toLong()) }
                 sendChunk()
+            }
+            MessageType.CREATE_FILE -> {
+                val size = reader.u32().toInt()
+                check(reader.u8() == 255 && reader.u8() == 17)
+                if (createStatus == 0) app = ByteArray(size)
+                answer(message.type) { u8(createStatus).u16(9).u8(255).u8(17).u16(1) }
+            }
+            MessageType.UPLOAD_REQUEST -> {
+                check(reader.u16() == 9 && reader.u32().toInt() == app!!.size)
+                answer(message.type) { u8(0).u32(0).u32(app!!.size.toLong()).u16(0) }
+            }
+            MessageType.FILE_TRANSFER_DATA -> {
+                reader.u8()
+                val sum = reader.u16()
+                val offset = reader.u32().toInt()
+                val part = reader.bytes(reader.remaining)
+                check(message.payload.size + 6 <= 500)
+                part.copyInto(app!!, offset)
+                check(Crc16.compute(app!!, 0, offset + part.size) == sum)
+                answer(message.type) { u8(0).u32((offset + part.size).toLong()) }
             }
             MessageType.PROTOBUF_RESPONSE -> {
                 val id = reader.u16()

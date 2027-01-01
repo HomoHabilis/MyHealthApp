@@ -56,6 +56,9 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
     private var attempts = 0
     private var waitingForBond = false
 
+    /** An app that waits to be copied to the watch. */
+    private var install: ByteArray? = null
+
     /** The sync is over, and the link stays open only for the app on the watch. */
     private var resting = false
 
@@ -86,17 +89,20 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         )
     }
 
-    fun start(target: BluetoothDevice) = handler.post {
+    /** Syncs, or copies [app] to the watch instead. */
+    fun start(target: BluetoothDevice, app: ByteArray? = null) = handler.post {
         if (resting && target.address == device?.address && session?.isReady == true) {
             resting = false
             restartTimeout()
-            events.onStatus("Looking for new data")
-            session?.startSync()
+            install = app
+            events.onStatus(if (app == null) "Looking for new data" else "Copying the app to the watch")
+            begin()
             return@post
         }
         if (resting) disconnect()
         if (device != null) return@post
         device = target
+        install = app
         attempts = 0
         if (target.bondState == BluetoothDevice.BOND_BONDED) return@post connect()
         waitingForBond = true
@@ -104,6 +110,30 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         restartTimeout(PAIRING_TIMEOUT)
         if (target.bondState == BluetoothDevice.BOND_NONE && !target.createBond()) {
             finish("The phone could not start pairing.", false)
+        }
+    }
+
+    private fun begin() {
+        val session = session ?: return
+        val app = install ?: return session.startSync()
+        install = null
+        // The file is built for this one model, and the watch might not check that before it stores the app.
+        if (session.product != FORERUNNER_255) {
+            handler.post { finish("The watch app is only made for the Forerunner 255 so far.", false) }
+        } else {
+            session.install(app)
+        }
+    }
+
+    /** Nothing is left to do. */
+    private fun rest(message: String) {
+        if (keepLink) {
+            resting = true
+            handler.removeCallbacks(timeout)
+            events.onFinished(message, true)
+        } else {
+            // Leaves time to send the last message.
+            handler.postDelayed({ finish(message, true) }, FAREWELL_DELAY)
         }
     }
 
@@ -146,6 +176,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         closeGatt()
         waitingForBond = false
         resting = false
+        install = null
         device = null
     }
 
@@ -231,10 +262,10 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         override fun onCharacteristicChanged(connection: BluetoothGatt, source: BluetoothGattCharacteristic, value: ByteArray) {
             if (connection !== gatt || source.uuid != input?.uuid) return
             val session = session ?: return
-            val before = session.bytesReceived
+            val before = session.bytesMoved
             session.onPacket(value)
             // Not on every packet: a watch that waits for an answer repeats its messages forever.
-            if (gatt != null && session.bytesReceived != before) restartTimeout()
+            if (gatt != null && session.bytesMoved != before) restartTimeout()
         }
 
         override fun onCharacteristicWrite(connection: BluetoothGatt, target: BluetoothGattCharacteristic, status: Int) {
@@ -297,8 +328,8 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
     private inner class SessionEvents : GarminSession.Listener {
         override fun onReady(watchName: String) {
             restartTimeout()
-            events.onStatus("Looking for new data on $watchName")
-            session?.startSync()
+            events.onStatus(if (install == null) "Looking for new data on $watchName" else "Copying the app to $watchName")
+            begin()
         }
 
         override fun onLinkRefused(inUse: Boolean) {
@@ -328,15 +359,14 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
 
         override fun onSyncFinished(result: SyncResult) {
             val damaged = if (result.damaged > 0) ", ${result.damaged} unreadable" else ""
-            // Leaves time to send the last message.
-            val message = "Synced: ${result.received} new, ${result.skipped} already here$damaged."
-            if (keepLink) {
-                resting = true
-                handler.removeCallbacks(timeout)
-                events.onFinished(message, true)
-            } else {
-                handler.postDelayed({ finish(message, true) }, FAREWELL_DELAY)
-            }
+            rest("Synced: ${result.received} new, ${result.skipped} already here$damaged.")
+        }
+
+        override fun onInstallProgress(percent: Int) = events.onStatus("Copying the app to the watch, $percent%")
+
+        override fun onInstalled(problem: String?) {
+            if (problem == null) rest("The watch has the app. Look for MyHealthApp in its list of apps.")
+            else handler.post { finish("$problem. Nothing was installed.", false) }
         }
 
         override fun onSyncFailed(reason: String) {
@@ -356,6 +386,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         val NOTIFICATION_SETTING: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         const val MTU = 515
+        const val FORERUNNER_255 = 3992
         const val MAX_ATTEMPTS = 3
         const val RETRY_DELAY = 1_000L
         const val BUSY_DELAY = 10L

@@ -32,6 +32,7 @@ The app never deletes or archives anything on the watch, so Garmin Connect can s
 
 - **Exchange with the phone:** after a sync, MyHealthApp stays connected while it is on the screen. The watch app's web requests travel over that Bluetooth link, and MyHealthApp answers them itself. Their address ends in `.invalid`, which exists nowhere, so nothing reaches the internet if another app holds the link.
 - **Privacy:** the watch keeps its entries, totals for four weeks, twelve blood pressure readings and the insights. This copy is not encrypted, because the watch offers no key that only its owner can use.
+- **Install:** in the phone app, open the menu and choose **Install the watch app**. It copies the app over Bluetooth, and only to a Forerunner 255.
 - **Status:** tested in Garmin's simulator, not yet on a real watch.
 
 ## Build

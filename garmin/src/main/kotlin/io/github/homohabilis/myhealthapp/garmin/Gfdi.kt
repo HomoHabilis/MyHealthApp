@@ -14,7 +14,9 @@ class ProtocolException(message: String) : Exception(message)
 object MessageType {
     const val RESPONSE = 5000
     const val DOWNLOAD_REQUEST = 5002
+    const val UPLOAD_REQUEST = 5003
     const val FILE_TRANSFER_DATA = 5004
+    const val CREATE_FILE = 5005
     const val DEVICE_INFORMATION = 5024
     const val DEVICE_SETTINGS = 5026
     const val SYSTEM_EVENT = 5030

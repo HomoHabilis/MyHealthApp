@@ -6,6 +6,7 @@ package io.github.homohabilis.myhealthapp.garmin
 
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.random.Random
 
 /** How the phone introduces itself to the watch. */
 data class HostInfo(val bluetoothName: String, val manufacturer: String, val model: String)
@@ -40,6 +41,10 @@ class GarminSession(
         fun onSyncFinished(result: SyncResult)
         fun onSyncFailed(reason: String)
 
+        /** The app is on the watch, or [problem] says why not. */
+        fun onInstalled(problem: String?) = Unit
+        fun onInstallProgress(percent: Int) = Unit
+
         /** Our app on the watch asks something. Return the answer, or null if there is none right now. */
         fun onAppRequest(request: Any?): Any? = null
 
@@ -50,12 +55,16 @@ class GarminSession(
     /** Largest packet the connection accepts, which is the negotiated MTU minus 3. */
     var maxPacketSize = 20
 
-    /** Grows with every new part of a file. If it stands still, the sync is stuck even if the watch keeps talking. */
-    var bytesReceived = 0L
+    /** Grows with every new part of a file, in either direction. If it stands still, the transfer is stuck even if the watch keeps talking. */
+    var bytesMoved = 0L
         private set
 
     val isSyncing get() = sync != null
-    val isReady get() = ready
+    val isReady get() = ready && gfdiHandle != 0
+
+    /** Garmin's number for the model, known once the watch is ready. */
+    var product = 0
+        private set
 
     private class Download(val file: WatchFile?) {
         var content: ByteArray? = null
@@ -73,6 +82,13 @@ class GarminSession(
         var damaged = 0
     }
 
+    private class Upload(val content: ByteArray) {
+        var position = 0
+        var crc = 0
+        var lastPercent = -1
+    }
+
+    private var upload: Upload? = null
     private val decoder = CobsDecoder()
     private var gfdiHandle = 0
     private var ready = false
@@ -91,10 +107,22 @@ class GarminSession(
 
     fun startSync() {
         check(ready) { "The watch is not ready" }
-        if (sync != null) return
+        if (sync != null || upload != null) return
         sync = Sync()
         log("Requesting the file list")
         requestDownload(0)
+    }
+
+    /** Copies an app (a .prg file) to the watch, which then installs it by itself. */
+    fun install(app: ByteArray) {
+        check(ready) { "The watch is not ready" }
+        if (sync != null || upload != null) return
+        upload = Upload(app)
+        log("Offering an app of ${app.size} bytes")
+        write(MessageType.CREATE_FILE) {
+            u32(app.size.toLong()).u8(APP_DATA_TYPE).u8(APP_SUB_TYPE)
+            u16(0).u8(0).u8(0).u16(0xFFFF).u16(0).u64(Random.nextLong())
+        }
     }
 
     fun onPacket(packet: ByteArray) {
@@ -137,6 +165,7 @@ class GarminSession(
                 gfdiHandle = 0
                 ready = false
                 failSync("The watch closed the link")
+                endInstall("The watch closed the link")
             }
         }
     }
@@ -233,7 +262,7 @@ class GarminSession(
 
     private fun onDeviceInformation(reader: Reader) {
         val protocol = reader.u16()
-        val product = reader.u16()
+        product = reader.u16()
         reader.u32() // unit number: identifies the watch, so it is not logged
         val software = reader.u16()
         val maxMessage = reader.u16()
@@ -291,6 +320,33 @@ class GarminSession(
                 val downloadStatus = reader.u8()
                 onDownloadAccepted(downloadStatus, reader.u32())
             }
+            MessageType.CREATE_FILE -> {
+                if (upload == null) return
+                val result = if (status == Status.ACK) reader.u8() else -1
+                if (result != 0) return endInstall(
+                    when (result) {
+                        NO_SPACE, NO_SPACE_FOR_TYPE -> "There is no space left on the watch"
+                        NO_SLOTS -> "The watch already holds as many apps as it can"
+                        else -> "The watch does not take apps this way (status $status, $result)"
+                    },
+                )
+                val index = reader.u16()
+                write(MessageType.UPLOAD_REQUEST) { u16(index).u32(upload!!.content.size.toLong()).u32(0).u16(0) }
+            }
+            MessageType.UPLOAD_REQUEST -> {
+                if (upload == null) return
+                val result = if (status == Status.ACK) reader.u8() else -1
+                if (result != 0) return endInstall("The watch refused the app (status $status, $result)")
+                sendAppPart(reader.u32())
+            }
+            MessageType.FILE_TRANSFER_DATA -> {
+                if (upload == null) return
+                val result = if (status == Status.ACK) reader.u8() else -1
+                val offset = if (status == Status.ACK) reader.u32() else -1
+                // Like Gadgetbridge, this counts an app that arrived in full, whatever else the watch says.
+                if (result != 0 && offset < upload!!.content.size) return endInstall("The copy was interrupted (status $status, $result)")
+                sendAppPart(offset)
+            }
             MessageType.PROTOBUF_RESPONSE -> {
                 if (reader.remaining < 8) return // the short form, for answers that fit into one part
                 val id = reader.u16()
@@ -342,7 +398,7 @@ class GarminSession(
         data.copyInto(content, download.position)
         download.position += data.size
         download.crc = running
-        bytesReceived += data.size
+        bytesMoved += data.size
         answerData(TRANSFER_OK, offset)
 
         download.file?.let { file ->
@@ -390,6 +446,33 @@ class GarminSession(
         }
         sync.current = Download(next)
         requestDownload(next.index)
+    }
+
+    /** The watch names the position it expects next, which is the end once it has everything. */
+    private fun sendAppPart(offset: Long) {
+        val upload = upload ?: return
+        if (offset != upload.position.toLong()) return endInstall("A part of the app went missing")
+        if (upload.position == upload.content.size) {
+            systemEvent(SystemEvent.SYNC_COMPLETE)
+            return endInstall(null)
+        }
+        val part = upload.content.copyOfRange(upload.position, minOf(upload.position + APP_PART, upload.content.size))
+        upload.crc = Crc16.compute(part, initial = upload.crc)
+        write(MessageType.FILE_TRANSFER_DATA) { u8(0).u16(upload.crc).u32(offset).bytes(part) }
+        upload.position += part.size
+        bytesMoved += part.size
+        val percent = (upload.position * 100L / upload.content.size).toInt()
+        if (percent / 10 != upload.lastPercent / 10 || upload.lastPercent < 0) {
+            upload.lastPercent = percent
+            listener.onInstallProgress(percent)
+        }
+    }
+
+    private fun endInstall(problem: String?) {
+        if (upload == null) return
+        upload = null
+        log(if (problem == null) "The watch has the app" else "Install failed: $problem")
+        listener.onInstalled(problem)
     }
 
     private fun failSync(reason: String) {
@@ -458,6 +541,13 @@ class GarminSession(
         const val TRANSFER_OK = 0
         const val TRANSFER_ABORT = 2
         const val MAX_FILE_SIZE = 64L * 1024 * 1024
+
+        const val APP_DATA_TYPE = 255
+        const val APP_SUB_TYPE = 17
+        const val APP_PART = 487 // makes a message of 500 bytes, as in Gadgetbridge
+        const val NO_SPACE = 2
+        const val NO_SLOTS = 4
+        const val NO_SPACE_FOR_TYPE = 5
 
         const val MUSIC_CAPABILITIES = 5042
 

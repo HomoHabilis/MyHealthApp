@@ -31,6 +31,17 @@ jobs:
           [ -f "$DEBUG_KEYSTORE" ] || keytool -genkeypair -keystore "$DEBUG_KEYSTORE" -storepass android -keypass android \
             -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           keytool -list -keystore "$DEBUG_KEYSTORE" -storepass android | grep SHA-256
+      # The phone app carries the watch app and copies it to the watch. The container sees only the watch folder.
+      - uses: actions/cache@v4
+        with:
+          path: watch/developer_key.der
+          key: watch-developer-key-v1
+      - name: Build the watch app
+        run: |
+          [ -f watch/developer_key.der ] || openssl genrsa 4096 | openssl pkcs8 -topk8 -outform DER -nocrypt -out watch/developer_key.der
+          docker run --rm -v "$PWD/watch:/watch" -w /watch --entrypoint monkeyc ghcr.io/matco/connectiq-tester:v2.11.0 \
+            -f monkey.jungle -d fr255 -o bin/MyHealthApp.prg -y developer_key.der -r
+          mkdir -p app/src/main/assets/watch && cp watch/bin/MyHealthApp.prg app/src/main/assets/watch/
       - run: node --test app/src/test/js/*.test.js
       - run: gradle :garmin:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - uses: actions/upload-artifact@v4
