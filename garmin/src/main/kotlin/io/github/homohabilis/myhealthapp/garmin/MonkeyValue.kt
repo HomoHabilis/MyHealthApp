@@ -35,16 +35,16 @@ object MonkeyValue {
         }
 
         val queue = ArrayDeque<Any?>()
-        queue += value
+        queue.addLast(value)
         while (queue.isNotEmpty()) {
             when (val next = queue.removeFirst()) {
                 null -> out.writeByte(0)
                 is Int -> { out.writeByte(1); out.writeInt(next) }
                 is Float -> { out.writeByte(2); out.writeFloat(next) }
                 is String -> { out.writeByte(3); out.writeInt(place(next)) }
-                is List<*> -> { out.writeByte(5); out.writeInt(next.size); queue += next }
+                is List<*> -> { out.writeByte(5); out.writeInt(next.size); queue.addAll(next) }
                 is Boolean -> { out.writeByte(9); out.writeBoolean(next) }
-                is Map<*, *> -> { out.writeByte(11); out.writeInt(next.size); next.forEach { (key, item) -> queue += key; queue += item } }
+                is Map<*, *> -> { out.writeByte(11); out.writeInt(next.size); next.forEach { (key, item) -> queue.addLast(key); queue.addLast(item) } }
                 is Long -> { out.writeByte(14); out.writeLong(next) }
                 is Double -> { out.writeByte(15); out.writeDouble(next) }
                 else -> throw IllegalArgumentException("Cannot send a ${next.javaClass.simpleName}")
@@ -100,7 +100,7 @@ object MonkeyValue {
             val root = read()
             while (queue.isNotEmpty()) {
                 val holder = queue.removeFirst()
-                repeat(if (holder.isMap) holder.count * 2 else holder.count) { holder.items += read() }
+                repeat(if (holder.isMap) holder.count * 2 else holder.count) { holder.items.add(read()) }
             }
             return if (root is Holder) root.build() else root
         } catch (e: RuntimeException) { // ended early, or a position outside the data
