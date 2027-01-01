@@ -98,7 +98,7 @@ class PressureDelegate extends WatchUi.InputDelegate {
         if (_direction == 0) { return false; }
         _view.change(_direction);
         _repeats = 0;
-        _timer.start(method(:onHold), 120, true);
+        _timer.start(method(:onRepeat), 120, true);
         return true;
     }
 
@@ -108,7 +108,7 @@ class PressureDelegate extends WatchUi.InputDelegate {
     }
 
     /** Waits a moment, so that a short press counts once. The end guards against a release that never arrives. */
-    function onHold() as Void {
+    function onRepeat() as Void {
         _repeats++;
         if (_repeats > 80) { stop(); } else if (_repeats > 3) { _view.change(_direction); }
     }
