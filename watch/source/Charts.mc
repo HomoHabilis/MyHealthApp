@@ -7,7 +7,7 @@ module Charts {
     const WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
 
     function heading(dc as Graphics.Dc, kind as Number, name as String) as Void {
-        var w = dc.getWidth(), y = dc.getHeight() * 0.13, wide = dc.getTextWidthInPixels(name, Graphics.FONT_XTINY);
+        var w = dc.getWidth(), y = dc.getHeight() * 0.13;
         Look.text(dc, w / 2, y, Graphics.FONT_XTINY, name, Look.colorOf(kind), Look.CENTER);
     }
 
