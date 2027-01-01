@@ -75,6 +75,16 @@ h3 { font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 10px 4px 0
 .tile p { color: var(--ink-2); font-size: 13px; }
 .tile .figure { color: var(--ink); font-size: 24px; }
 
+button.tile { text-align: left; }
+.tile svg.icon { display: inline-block; width: 14px; height: 14px; vertical-align: -2px; }
+.meters { display: grid; grid-template-columns: auto 1fr auto; gap: 10px 12px; align-items: center; margin-top: 12px; font-size: 13px; color: var(--ink-2); }
+.meters .progress { margin: 0; }
+.meters b { color: var(--ink); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.scale { position: relative; height: 12px; margin: 18px 0 20px; border-radius: 6px; background: var(--raised); }
+.scale i { position: absolute; top: 0; bottom: 0; background: var(--aqua); border-radius: 6px; }
+.scale b { position: absolute; top: -5px; width: 6px; height: 22px; margin-left: -3px; border-radius: 3px; background: var(--ink); box-shadow: 0 0 0 2px var(--card); }
+.scale span { position: absolute; top: 18px; transform: translateX(-50%); font-size: 11px; color: var(--ink-2); }
+
 .plot { position: relative; touch-action: pan-y; }
 .plot svg { display: block; width: 100%; height: auto; overflow: visible; }
 .plot text { font-size: 11px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }

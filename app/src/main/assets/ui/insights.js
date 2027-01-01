@@ -73,12 +73,13 @@ const Insights = (() => {
     // Nights before the first logged drink say nothing, because nothing was being logged yet.
     const logged = first ? data.nights.filter(n => n.date >= first) : [];
     const metrics = [
-      ['score', 'sleep score', '', 0], ['hr', 'overnight heart rate', ' bpm', 0], ['hrv', 'overnight HRV', ' ms', 0], ['deep', 'deep sleep', ' min', 0],
+      ['score', 'sleep score', '', 0], ['hr', 'overnight heart rate', ' bpm', 0], ['hrv', 'overnight HRV', ' ms', 0], ['deep', 'deep sleep', ' min', 0], ['breathing', 'breathing rate', ' per min', 1],
     ];
-    for (const [key, name, unit] of metrics) {
+    for (const [key, name, unit, digits] of metrics) {
       const usable = logged.filter(n => n[key] != null);
+      if (key === 'breathing' && !usable.length) continue; // not every watch records it
       result.push(compare({
-        id: `alcohol-${key}`, topic: 'Alcohol and sleep', name, unit,
+        id: `alcohol-${key}`, topic: 'Alcohol and sleep', name, unit, digits,
         a: { label: 'After drinks', values: usable.filter(n => alcohol[n.date]).map(n => n[key]) },
         b: { label: 'Without', values: usable.filter(n => !alcohol[n.date]).map(n => n[key]) },
         note: 'Nights without a logged drink count as alcohol-free.',

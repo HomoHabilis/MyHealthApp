@@ -3,6 +3,7 @@
  */
 package io.github.homohabilis.myhealthapp
 
+import io.github.homohabilis.myhealthapp.garmin.DayCurve
 import io.github.homohabilis.myhealthapp.garmin.HealthData
 import java.time.Duration
 import java.time.LocalDate
@@ -28,8 +29,7 @@ object HealthJson {
                 .putOpt("hr", night.averageHeartRate)
                 .putOpt("hrLow", night.lowestHeartRate)
                 .putOpt("hrv", night.hrv)
-                .putOpt("breathing", night.breathing)
-                .putOpt("oxygen", night.oxygen)
+                .also { json -> night.values.forEach { (kind, value) -> json.put(kind.key, scaled(value, kind.scale)) } }
         }))
         .put("days", JSONArray(data.days.map { day ->
             JSONObject()
@@ -39,9 +39,7 @@ object HealthJson {
                 .putOpt("stress", day.averageStress)
                 .putOpt("bbHigh", day.bodyBatteryHigh)
                 .putOpt("bbLow", day.bodyBatteryLow)
-                .putOpt("vo2max", day.vo2max)
-                .putOpt("readiness", day.readiness)
-                .putOpt("load", day.load)
+                .also { json -> day.values.forEach { (kind, value) -> json.put(kind.key, scaled(value, kind.scale)) } }
                 .putOpt("hr", range(curves[day.date]?.heartRate))
                 .putOpt("bb", range(curves[day.date]?.bodyBattery))
         }))
@@ -54,6 +52,7 @@ object HealthJson {
                 .putOpt("hr", activity.averageHeartRate)
                 .putOpt("kcal", activity.calories)
         }))
+        .put("naps", JSONArray(data.naps.map { JSONObject().put("start", it.start.toEpochMilli()).put("end", it.end.toEpochMilli()) }))
         .put("entries", JSONArray(entries.map(::writeEntry)))
     }
 
@@ -65,12 +64,16 @@ object HealthJson {
                 .put("hr", numbers(curve.heartRate))
                 .put("stress", numbers(curve.stress))
                 .put("bb", numbers(curve.bodyBattery))
-                .put("steps", numbers(curve.steps)))
+                .put("steps", numbers(curve.steps))
+                .put("breathing", JSONArray().apply { curve.breathing.forEach { put(it?.let { value -> scaled(value, DayCurve.BREATHING_SCALE) } ?: JSONObject.NULL) } })
+                .put("oxygen", numbers(curve.oxygen)))
         }
         return json.put("stages", JSONArray(data.nights.firstOrNull { it.date == date }?.stages.orEmpty().map { span ->
             JSONArray().put(span.start.toEpochMilli()).put(span.end.toEpochMilli()).put(span.stage.name.lowercase())
         }))
     }
+
+    private fun scaled(value: Int, scale: Int): Number = if (scale == 1) value else value.toDouble() / scale
 
     private fun range(values: List<Int?>?): JSONObject? = values?.filterNotNull()?.takeIf { it.isNotEmpty() }?.let {
         JSONObject().put("low", it.min()).put("high", it.max()).put("mean", it.average())

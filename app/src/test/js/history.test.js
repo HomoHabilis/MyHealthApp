@@ -39,3 +39,7 @@ test('days without heart rate are left out', () => {
   const hr = { low: 60, high: 90, mean: 75 };
   assert.deepEqual(History.values({ days: [{ date: 'a', hr }, { date: 'b' }] }, 'hr'), { a: hr });
 });
+
+test('vigorous minutes count twice', () => {
+  assert.deepEqual(History.values({ days: [{ date: 'a', moderate: 10, vigorous: 5 }, { date: 'b' }] }, 'intensity'), { a: 20 });
+});

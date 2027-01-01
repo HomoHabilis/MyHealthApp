@@ -8,7 +8,8 @@ const WatchTips = (() => {
   /** Comparisons with a pattern first. Ones without a difference only fill up the rest. */
   function from(data) {
     const order = { clear: 2, possible: 1, none: 0 };
-    const compared = Insights.comparisons(data).filter(c => c.status !== 'waiting')
+    const compared = Insights.comparisons(data).filter(c => c.status !== 'waiting' && !c.digits) // the watch shows whole numbers only
+     
       .sort((a, b) => order[b.status] - order[a.status])
       .map(({ name, a, b, unit, status }) => ({
         title: capital(name), a: a.label, b: b.label, x: Math.round(Insights.mean(a.values)), y: Math.round(Insights.mean(b.values)),

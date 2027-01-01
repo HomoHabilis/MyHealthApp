@@ -15,7 +15,7 @@ import java.util.zip.InflaterInputStream
 
 /** Stores years of health data in one small file, which opens far faster than thousands of original files. */
 object HealthDataCodec {
-    /** Version 1 had no breathing, blood oxygen, VO2 max, training readiness or training load. */
+    /** Version 1 had no [NightValue], [DayValue], breathing, blood oxygen or naps. */
     private const val VERSION = 2
     private const val NONE = Int.MIN_VALUE
     private const val NO_SAMPLE = 0xFF
@@ -29,6 +29,13 @@ object HealthDataCodec {
                 out.writeInt(items.size)
                 items.forEach(write)
             }
+            fun values(values: Map<out Enum<*>, Int>) {
+                out.writeByte(values.size)
+                for ((kind, value) in values) {
+                    out.writeByte(kind.ordinal)
+                    out.writeInt(value)
+                }
+            }
             out.writeByte(VERSION)
             list(data.nights) { night ->
                 out.writeLong(night.date.toEpochDay())
@@ -41,15 +48,12 @@ object HealthDataCodec {
                     out.writeLong(span.end.epochSecond)
                     out.writeByte(span.stage.ordinal)
                 }
-                out.writeDouble(night.breathing ?: Double.NaN)
-                number(night.oxygen)
+                values(night.values)
             }
             list(data.days) { day ->
                 out.writeLong(day.date.toEpochDay())
                 for (value in listOf(day.steps, day.restingHeartRate, day.averageStress, day.bodyBatteryHigh, day.bodyBatteryLow)) number(value)
-                out.writeDouble(day.vo2max ?: Double.NaN)
-                number(day.readiness)
-                number(day.load)
+                values(day.values)
             }
             list(data.activities) { activity ->
                 out.writeLong(activity.start.toEpochMilli())
@@ -61,8 +65,12 @@ object HealthDataCodec {
             }
             list(data.curves) { curve ->
                 out.writeLong(curve.date.toEpochDay())
-                for (values in listOf(curve.heartRate, curve.stress, curve.bodyBattery)) values.forEach { out.writeByte(it ?: NO_SAMPLE) }
+                for (values in listOf(curve.heartRate, curve.stress, curve.bodyBattery, curve.breathing, curve.oxygen)) values.forEach { out.writeByte(it ?: NO_SAMPLE) }
                 curve.steps.forEach(out::writeInt)
+            }
+            list(data.naps) { nap ->
+                out.writeLong(nap.start.epochSecond)
+                out.writeLong(nap.end.epochSecond)
             }
         }
         return bytes.toByteArray()
@@ -77,20 +85,25 @@ object HealthDataCodec {
         fun <T> list(read: () -> T) = List(input.readInt()) { read() }
         val version = input.readByte().toInt()
         if (version !in 1..VERSION) throw IOException("Unknown history format")
-        fun newNumber() = if (version >= 2) number() else null
-        fun newDecimal() = if (version >= 2) input.readDouble().takeUnless { it.isNaN() } else null
+        fun <K> values(kinds: List<K>): Map<K, Int> = if (version < 2) emptyMap() else List(input.readByte().toInt()) { kinds[input.readByte().toInt()] to input.readInt() }.toMap()
         // Arguments are read in the order they were written.
         HealthData(
             nights = list {
                 Night(date(), time(), time(), seconds(), seconds(), seconds(), seconds(), number(), number(), number(), number(),
-                    list { StageSpan(time(), time(), Stage.entries[input.readByte().toInt()]) }, newDecimal(), newNumber())
+                    list { StageSpan(time(), time(), Stage.entries[input.readByte().toInt()]) }, values(NightValue.entries))
             },
-            days = list { Day(date(), number(), number(), number(), number(), number(), newDecimal(), newNumber(), newNumber()) },
+            days = list { Day(date(), number(), number(), number(), number(), number(), values(DayValue.entries)) },
             activities = list {
                 Activity(Instant.ofEpochMilli(input.readLong()), number(), input.readLong().takeIf { it >= 0 }?.let(Duration::ofMillis),
                     input.readDouble().takeUnless { it.isNaN() }, number(), number())
             },
-            curves = list { DayCurve(date(), samples(), samples(), samples(), List(24) { input.readInt() }) },
+            curves = list {
+                val date = date()
+                val (heartRate, stress, bodyBattery) = List(3) { samples() }
+                val (breathing, oxygen) = List(2) { if (version < 2) DayCurve.NO_VALUES else samples() }
+                DayCurve(date, heartRate, stress, bodyBattery, List(24) { input.readInt() }, breathing, oxygen)
+            },
+            naps = if (version < 2) emptyList() else list { Nap(time(), time()) },
         )
     }
 }

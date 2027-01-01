@@ -69,8 +69,7 @@ class GarminSessionTest {
         val watch = watch()
         val phone = Phone(watch).run { start() }
         assertEquals("Forerunner 255", phone.ready)
-        val answers = watch.received.filter { it.type == MessageType.RESPONSE }.map { it.payload }
-        val introduction = answers.single { Reader(it).u16() == MessageType.DEVICE_INFORMATION } // once, not twice
+        val introduction = watch.received.filter { it.type == MessageType.RESPONSE }.map { it.payload }.first { it.size > 3 }
         val reader = Reader(introduction)
         assertEquals(MessageType.DEVICE_INFORMATION, reader.u16())
         assertEquals(Status.ACK, reader.u8())

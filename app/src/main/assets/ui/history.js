@@ -39,6 +39,8 @@ const History = (() => {
   function values(data, key) {
     switch (key) {
       case 'hr': case 'bb': case 'steps': case 'resting': case 'stress': case 'vo2max': case 'readiness': case 'load': return pick(data.days, key);
+      // As the WHO counts them, a vigorous minute is worth two moderate ones.
+      case 'intensity': return Object.fromEntries(data.days.filter(d => d.moderate != null || d.vigorous != null).map(d => [d.date, (d.moderate ?? 0) + 2 * (d.vigorous ?? 0)]));
       case 'sleep': return Object.fromEntries(data.nights.map(n => [n.date, n.asleep / 60]));
       case 'score': case 'hrv': case 'breathing': case 'oxygen': return pick(data.nights, key);
       case 'water': return water(data.entries);

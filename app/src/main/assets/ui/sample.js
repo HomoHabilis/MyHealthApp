@@ -6,7 +6,7 @@ function sampleData(now = Date.now(), count = 45) {
   const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   const range = values => { const known = values.filter(v => v != null); return known.length ? { low: Math.min(...known), high: Math.max(...known), mean: Insights.mean(known) } : null; };
   const around = (middle, spread) => middle + (random() + random() + random() - 1.5) * spread;
-  const data = { nights: [], days: [], curves: {}, activities: [], entries: [], sample: true };
+  const data = { nights: [], days: [], curves: {}, activities: [], naps: [], entries: [], sample: true };
   const today = Insights.localDate(now);
   const at = (date, hour) => { const [y, m, d] = date.split('-').map(Number); return new Date(y, m - 1, d, 0, Math.round(hour * 60)).getTime(); };
   const hourNow = (now - at(today, 0)) / 3600000;
@@ -38,7 +38,14 @@ function sampleData(now = Date.now(), count = 45) {
       date, start, end, asleep: Math.round((end - start) / 60000 - totals.awake), ...totals, stages,
       score: Math.min(98, Math.round(around(82 - grams * 0.42, 12))), hr, hrLow: hr - 6, hrv: Math.round(around(58 - grams * 0.4, 9)),
     });
-    Object.assign(data.nights[0], { breathing: Math.round((14 + Math.sin(back / 5) * 0.6) * 10) / 10, oxygen: 95 + back % 3 });
+    const part = (middle, swing) => Math.round(Math.max(20, Math.min(100, middle + Math.sin(back * 1.7 + middle) * swing)));
+    const week = data.nights.slice(0, 7);
+    Object.assign(data.nights[0], {
+      breathing: Math.round((14 + Math.sin(back * 1.3) * 0.5 + grams * 0.02) * 10) / 10, oxygen: 95 + back % 3, oxygenLow: 88 + back % 4, awakenings: back % 4, restless: 18 + back % 13,
+      hrvWeek: Math.round(Insights.mean(week.map(n => n.hrv))), hrvFrom: 50, hrvTo: 64, hrvStatus: Insights.mean(week.map(n => n.hrv)) < 50 ? 3 : 4,
+      scoreDuration: part(88 - grams / 4, 8), scoreDeep: part(84 - grams / 2, 10), scoreRem: part(76, 14), scoreLight: part(90, 6), scoreAwake: part(86 - grams / 3, 8), scoreRestless: part(78 - grams / 3, 10), scoreRecovery: part(82 - grams, 10),
+    });
+    if (back % 9 === 0 && at(date, 15) < now) data.naps.unshift({ start: at(date, 14.5), end: at(date, 14.85) });
     const curve = { hr: [], stress: [], bb: [], steps: Array(24).fill(0) }, wake = (end - at(date, 0)) / 3600000;
     const walk = 12 + Math.floor(random() * 7), top = Math.round(around(88 - grams * 0.7, 12));
     for (let slot = 0; slot < 288; slot++) {
@@ -49,12 +56,15 @@ function sampleData(now = Date.now(), count = 45) {
       curve.bb.push(late ? null : Math.round(hour < wake ? top - (wake - hour) * 7.5 : Math.max(8, top - (hour - wake) * 4.3)));
     }
     for (let hour = Math.ceil(wake); hour < 23; hour++) if (back || hour < hourNow) curve.steps[hour] = Math.max(0, Math.round(hour === walk ? around(4200, 1800) : around(380, 420)));
+    curve.breathing = curve.hr.map((v, slot) => v == null ? null : Math.round((slot / 12 < wake || slot > 279 ? 14 + Math.sin(slot / 9) : 15.5 + Math.sin(slot / 7) * 1.5) * 10) / 10);
+    curve.oxygen = curve.hr.map((v, slot) => v == null || slot / 12 > wake ? null : 95 + Math.round(Math.sin(slot * 2.1) * 2 + Math.sin(slot / 11)));
     data.curves[date] = curve;
     const stress = curve.stress.filter(v => v != null), battery = curve.bb.filter(v => v != null);
     data.days.unshift({
       date, steps: curve.steps.reduce((a, b) => a + b, 0), resting: Math.round(around(56 + grams * 0.1, 3)),
       stress: Math.round(Insights.mean(stress)), bbHigh: Math.max(...battery), bbLow: Math.min(...battery), hr: range(curve.hr), bb: range(curve.bb),
-      vo2max: Math.round((47 - back * 0.03) * 10) / 10, readiness: Math.round(62 + Math.sin(back / 3) * 18), load: Math.round(420 + Math.sin(back / 6) * 90),
+      vo2max: Math.round((47 - back * 0.03) * 10) / 10, readiness: Math.round(62 + Math.sin(back / 3) * 18), load: Math.round(420 + Math.sin(back / 6) * 90), loadUsual: 430,
+      moderate: 12 + back * 7 % 25, vigorous: back % 3 ? 0 : 20 + back % 11, recoveredAt: Math.round((back ? at(date, 30) : now + 14 * 3600000) / 60000), race5k: 1515 + back, race10k: 3150 + back * 2, raceHalf: 7050 + back * 5, raceMarathon: 15120 + back * 11,
     });
     if (random() < 0.35 && back) data.activities.unshift({ start: at(date, walk), sport: random() < 0.6 ? 1 : 2, minutes: Math.round(around(48, 20)), km: around(8, 4), hr: Math.round(around(146, 14)), kcal: Math.round(around(480, 160)) });
     for (let i = 0; i < 4; i++) { const time = at(date, 9 + i * 3); if (time < now) data.entries.push({ id: `w${back}-${i}`, time, kind: 'water', ml: [250, 330, 500][Math.floor(random() * 3)] }); }

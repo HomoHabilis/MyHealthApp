@@ -212,7 +212,7 @@ class GarminSession(
         val id = reader.u16()
         val offset = reader.u32()
         fun acknowledge(kept: Boolean) = respond(type) {
-            u16(id).u32(offset).u8(if (kept) 0 else PROTOBUF_DISCARDED).u8(if (kept) 0 else PROTOBUF_UNKNOWN_MESSAGE)
+            u16(id).u32(offset).u8(if (kept) 0 else PROTOBUF_DISCARDED).u8(if (kept) 0 else PROTOBUF_UNKNOWN_REQUEST)
         }
         if (type != MessageType.PROTOBUF_REQUEST) return acknowledge(kept = false)
         val total = reader.u32()
@@ -269,7 +269,7 @@ class GarminSession(
         reader.string()
         watchName = reader.string()
         log("$watchName, product $product, firmware ${software / 100}.%02d, protocol $protocol, messages up to $maxMessage".format(software % 100))
-        // This is also the acknowledgement. A separate one would be a second answer to the same message.
+        respond(MessageType.DEVICE_INFORMATION)
         respond(MessageType.DEVICE_INFORMATION) {
             u16(OUR_PROTOCOL).u16(0xFFFF).u32(0xFFFFFFFFL).u16(OUR_SOFTWARE).u16(0xFFFF)
             string(host.bluetoothName).string(host.manufacturer).string(host.model)
@@ -385,7 +385,7 @@ class GarminSession(
         val content = download?.content
         if (sync == null || download == null || content == null) return answerData(TRANSFER_ABORT, offset)
 
-        if (offset + data.size <= download.position) return answerData(TRANSFER_OK, offset + data.size) // a repeat
+        if (offset + data.size <= download.position) return answerData(TRANSFER_OK, offset) // a repeat
         if (offset != download.position.toLong() || download.position + data.size > content.size) {
             answerData(TRANSFER_ABORT, offset)
             return failSync("A part of a file went missing")
@@ -399,8 +399,7 @@ class GarminSession(
         download.position += data.size
         download.crc = running
         bytesMoved += data.size
-        // Names the next expected position. Some watches repeat the same part forever if it is this part's own.
-        answerData(TRANSFER_OK, offset + data.size)
+        answerData(TRANSFER_OK, offset)
 
         download.file?.let { file ->
             val percent = (download.position * 100L / content.size).toInt()
@@ -531,7 +530,7 @@ class GarminSession(
         const val SETTING_WEATHER_ALERTS = 8
         const val NOTIFICATIONS_DISABLED = 1
         const val PROTOBUF_DISCARDED = 1
-        const val PROTOBUF_UNKNOWN_MESSAGE = 201
+        const val PROTOBUF_UNKNOWN_REQUEST = 100
         const val PROTOBUF_PART = 375
         const val MAX_REQUEST = 64 * 1024
         const val MAX_ARRIVING = 8

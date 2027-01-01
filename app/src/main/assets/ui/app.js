@@ -111,10 +111,10 @@ const App = (() => {
   const DAY_TICKS = [[0, '00', 'start'], [72, '06'], [144, '12'], [216, '18'], [287, '24', 'end']];
 
   /** One value per hour is enough for a table. */
-  function hourly(values) {
+  function hourly(values, digits = 0) {
     return Array.from({ length: 24 }, (_, hour) => {
       const known = values.slice(hour * 12, hour * 12 + 12).filter(v => v != null);
-      return known.length ? [`${String(hour).padStart(2, '0')}:00`, Math.round(Insights.mean(known))] : null;
+      return known.length ? [`${String(hour).padStart(2, '0')}:00`, number(Insights.mean(known), digits)] : null;
     }).filter(Boolean);
   }
 
@@ -124,10 +124,10 @@ const App = (() => {
   function curveCard(d, key, date, open) {
     const { curve } = details(d, date), known = curve?.[key].filter(v => v != null) ?? [];
     if (!known.length) return null;
-    const { title, unit = '', color, hint } = METRICS[key], resting = d.days.find(x => x.date === date)?.resting;
-    const look = key !== 'hr' ? { low: 0, high: 100, area: true } : resting ? { reference: { value: resting, label: `Resting ${resting}` } } : {};
+    const metric = METRICS[key], { unit = '', color, hint } = metric, title = metric.dayTitle ?? metric.title, resting = d.days.find(x => x.date === date)?.resting;
+    const look = key === 'breathing' ? {} : key === 'oxygen' ? { low: Math.min(90, ...known), high: 100 } : key !== 'hr' ? { low: 0, high: 100, area: true } : resting ? { reference: { value: resting, label: `Resting ${resting}` } } : {};
     return chartCard({
-      title, value: withUnit(`${Math.min(...known)}–${Math.max(...known)}`, unit), sub: hint, open, columns: ['Hour', 'Average'], rows: hourly(curve[key]),
+      title, value: withUnit([Math.min(...known), Math.max(...known)].map(v => number(v, 1)).join('–'), unit), sub: hint, open, columns: ['Hour', 'Average'], rows: hourly(curve[key], key === 'breathing' ? 1 : 0),
       chart: Charts.line({ series: [{ color, values: curve[key] }], labels: Array.from({ length: 288 }, (_, i) => slotTime(i)), x: DAY_TICKS, unit: unit && ` ${unit}`, bridge: 6, label: title, ...look }),
     });
   }
@@ -174,10 +174,49 @@ const App = (() => {
     for (const item of Insights.today(d, curve)) parts.push(element(`<section class="card"><h2>${escape(item.title)}</h2><p class="sub">${escape(item.text)}</p></section>`));
 
     const open = key => () => openDetail(key, 'day', latest.date);
-    parts.push(...[...['hr', 'bb', 'stress'].map(key => curveCard(d, key, latest.date, open(key))), stepsCard(d, latest.date, open('steps'))].filter(Boolean));
+    parts.push(...[...['hr', 'bb', 'stress', 'breathing', 'oxygen'].map(key => curveCard(d, key, latest.date, open(key))), stepsCard(d, latest.date, open('steps'))].filter(Boolean));
+    parts.push(...fitness(d));
     const sports = d.activities.filter(a => Insights.localDate(a.start) === latest.date);
     if (sports.length) parts.push(heading('Activities'), activityCard(sports));
     if (recent.length) parts.push(heading('Logged in the last 24 hours'), entryRows(recent));
+    return parts;
+  }
+
+  /** Tiles of which some open their history. items: [name, figure, small text, measurement] */
+  function tiles(items) {
+    const box = element('<div class="tiles"></div>');
+    for (const [name, value, sub, key, date] of items) {
+      const tile = element(`<${key ? 'button' : 'div'} class="tile"><p>${name}${key ? icon('next') : ''}</p><p class="figure">${value}</p><p>${sub || '&nbsp;'}</p></${key ? 'button' : 'div'}>`);
+      if (key) tile.onclick = () => openDetail(key, 'month', date);
+      box.append(tile);
+    }
+    return box;
+  }
+
+  const duration = seconds => {
+    const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, Math.round(seconds % 60)];
+    return (parts[0] ? parts : parts.slice(1)).map((v, i) => i ? String(v).padStart(2, '0') : v).join(':');
+  };
+
+  /** What the watch works out after workouts. It does not repeat this every day, so this takes the newest of the last weeks. */
+  function fitness(d) {
+    const from = Insights.shift(d.days[0].date, -30), recent = d.days.filter(x => x.date >= from), newest = key => recent.find(x => x[key] != null);
+    const items = [], vo2max = newest('vo2max'), load = newest('load'), ready = d.days[0].readiness, recovered = newest('recoveredAt'), races = newest('race5k');
+    if (vo2max) {
+      const earlier = d.days.find(x => x.vo2max != null && x.date <= Insights.shift(vo2max.date, -28)), change = earlier && Math.round((vo2max.vo2max - earlier.vo2max) * 10) / 10;
+      items.push(['VO2 max', number(vo2max.vo2max, 1), change == null ? `measured ${short(vo2max.date)}` : change ? `${number(Math.abs(change), 1)} ${change > 0 ? 'higher' : 'lower'} than a month before` : 'same as a month before', 'vo2max', vo2max.date]);
+    }
+    if (load) items.push(['Training load', number(load.load), load.loadUsual ? `your usual is ${number(load.loadUsual)}` : '', 'load', load.date]);
+    if (ready != null) items.push(['Training readiness', number(ready), 'out of 100', 'readiness', d.days[0].date]);
+    if (recovered) {
+      const time = recovered.recoveredAt * 60000, left = time - Date.now();
+      items.push(['Recovery', left > 0 ? `${Math.ceil(left / 3600000)} <small>h left</small>` : 'Done', left > 0 ? `until ${new Date(time).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(time)}` : 'since your last workout']);
+    }
+    const parts = items.length ? [heading('Fitness'), tiles(items)] : [];
+    if (races) {
+      parts.push(element(`<section class="card"><h2>Race times your watch predicts</h2><table><tbody>${[['5 km', 'race5k'], ['10 km', 'race10k'], ['Half marathon', 'raceHalf'], ['Marathon', 'raceMarathon']]
+        .filter(([, key]) => races[key]).map(([name, key]) => `<tr><td>${name}</td><td><b>${duration(races[key])}</b></td></tr>`).join('')}</tbody></table></section>`));
+    }
     return parts;
   }
 
@@ -204,6 +243,23 @@ const App = (() => {
     });
   }
 
+  const HRV_STATUS = { 1: 'Poor', 2: 'Low', 3: 'Unbalanced', 4: 'Balanced' };
+
+  /** Where the weekly average lies against the range that is normal for this person. */
+  function hrvCard({ hrvWeek, hrvFrom, hrvTo, hrvStatus }) {
+    if (!hrvWeek || !hrvFrom || !hrvTo) return null;
+    const margin = Math.max(6, (hrvTo - hrvFrom) / 2), low = Math.min(hrvWeek, hrvFrom) - margin, high = Math.max(hrvWeek, hrvTo) + margin, place = v => (v - low) / (high - low) * 100;
+    return element(`<section class="card"><h2>HRV status${HRV_STATUS[hrvStatus] ? `: ${HRV_STATUS[hrvStatus]}` : ''}</h2><p class="sub">Your average of 7 nights is ${hrvWeek} ms. ${hrvFrom} to ${hrvTo} ms is normal for you.</p>
+      <div class="scale" aria-hidden="true"><i style="left:${place(hrvFrom)}%;width:${place(hrvTo) - place(hrvFrom)}%"></i><b style="left:${place(hrvWeek)}%"></b><span style="left:${place(hrvFrom)}%">${hrvFrom}</span><span style="left:${place(hrvTo)}%">${hrvTo}</span></div></section>`);
+  }
+
+  function scoreCard(night) {
+    const known = [['scoreDuration', 'Duration'], ['scoreDeep', 'Deep sleep'], ['scoreRem', 'REM sleep'], ['scoreLight', 'Light sleep'], ['scoreAwake', 'Time awake'], ['scoreRestless', 'Restlessness'], ['scoreRecovery', 'Recovery']].filter(([key]) => night[key] != null);
+    if (known.length < 2) return null;
+    return element(`<section class="card"><h2>What made up the score</h2><p class="sub">Each part goes from 0 to 100, and more is better.</p>
+      <div class="meters">${known.map(([key, name]) => `<span>${name}</span><div class="progress"><i style="width:${night[key]}%;background:var(--violet)"></i></div><b>${night[key]}</b>`).join('')}</div></section>`);
+  }
+
   function sleepPage() {
     const d = data(), parts = [];
     if (!d.nights.length) return [empty('sleep', 'Your first night will appear here', 'Wear the watch to bed, then sync in the morning. You will see your sleep stages, heart rate and any drinks from the evening before.', 'See an example', () => showSample(true))];
@@ -222,13 +278,16 @@ const App = (() => {
     const stages = stagesCard(d, night, () => openDetail('sleep', 'day', night.date));
     if (stages) parts.push(stages);
     const before = d.nights.slice(index + 1, index + 29);
-    const usual = (key, unit) => {
+    const usual = (key, unit, digits) => {
       const known = before.map(n => n[key]).filter(v => v != null);
-      return known.length >= 3 ? `usually ${number(Insights.mean(known))}${unit}` : '';
+      return known.length >= 3 ? `usually ${number(Insights.mean(known), digits)}${unit}` : '';
     };
-    parts.push(element(`<div class="tiles">${[['hr', 'Heart rate', 'bpm'], ['hrLow', 'Lowest heart rate', 'bpm'], ['hrv', 'HRV', 'ms'], ['deep', 'Deep sleep', 'min'],
-      ...[['breathing', 'Breathing', 'per min'], ['oxygen', 'Blood oxygen', '%']].filter(([key]) => night[key] != null)].map(([key, name, unit]) =>
-      `<div class="tile"><p>${name}</p><p class="figure">${figure(night[key] == null ? null : Math.round(night[key]), unit)}</p><p>${usual(key, ` ${unit}`) || '&nbsp;'}</p></div>`).join('')}</div>`));
+    parts.push(tiles([['hr', 'Heart rate', 'bpm'], ['hrLow', 'Lowest heart rate', 'bpm'], ['hrv', 'HRV', 'ms'], ['deep', 'Deep sleep', 'min'],
+      ...[['breathing', 'Breathing', 'per min', 1], ['oxygen', 'Blood oxygen', '%'], ['oxygenLow', 'Lowest blood oxygen', '%'], ['awakenings', 'Times awake', ''], ['restless', 'Restless moments', '']].filter(([key]) => night[key] != null)]
+      .map(([key, name, unit, digits]) => [name, figure(night[key] == null ? null : number(night[key], digits), unit), usual(key, unit && ` ${unit}`, digits), METRICS[key] && night[key] != null ? key : null, night.date])));
+    parts.push(...[hrvCard(night), scoreCard(night)].filter(Boolean));
+    const naps = (d.naps ?? []).filter(nap => Insights.localDate(nap.start) === night.date);
+    if (naps.length) parts.push(heading('Naps that day'), element(`<section class="card"><div class="rows">${naps.map(nap => `<div class="row"><span class="bubble">${icon('sleep')}</span><div>${hours((nap.end - nap.start) / 60000)}</div><time>${clock(nap.start)} – ${clock(nap.end)}</time></div>`).join('')}</div></section>`));
     if (d.nights.length > 1) {
       const recent = d.nights.slice(0, 14).reverse();
       parts.push(chartCard({
@@ -251,7 +310,7 @@ const App = (() => {
     [...chips.children].forEach((chip, i) => { chip.onclick = () => { range = [7, 30, 90][i]; render(true); }; });
     parts.push(chips);
     const x = [[0, short(dates[0]), 'start'], [range - 1, 'Today', 'end']], labels = dates.map(short);
-    for (const key of ['steps', 'sleep', 'score', 'resting', 'hrv', 'breathing', 'oxygen', 'stress', 'vo2max', 'readiness', 'load', 'pressure', 'alcohol', 'water']) {
+    for (const key of ['steps', 'sleep', 'score', 'resting', 'hrv', 'breathing', 'oxygen', 'stress', 'intensity', 'vo2max', 'readiness', 'load', 'pressure', 'alcohol', 'water']) {
       const byDate = History.values(d, key), values = dates.map(date => byDate[date] ?? null), known = values.filter(v => v != null);
       if (!known.length) continue;
       const { title, unit = '', what = 'days' } = METRICS[key];
@@ -277,8 +336,9 @@ const App = (() => {
     score: { title: 'Sleep score', color: 'violet', kind: 'line', what: 'nights', noDay: true },
     resting: { title: 'Resting heart rate', unit: 'bpm', color: 'red', kind: 'line', noDay: true },
     hrv: { title: 'Overnight HRV', unit: 'ms', color: 'aqua', kind: 'line', what: 'nights', noDay: true },
-    breathing: { title: 'Breathing in sleep', unit: 'per min', color: 'aqua', kind: 'line', show: v => number(v, 1), what: 'nights', noDay: true },
-    oxygen: { title: 'Blood oxygen in sleep', unit: '%', color: 'blue', kind: 'line', what: 'nights', noDay: true },
+    breathing: { title: 'Breathing in sleep', dayTitle: 'Breathing', unit: 'per min', color: 'aqua', kind: 'line', show: v => number(v, 1), what: 'nights' },
+    oxygen: { title: 'Blood oxygen in sleep', dayTitle: 'Blood oxygen', unit: '%', color: 'blue', kind: 'line', what: 'nights', hint: 'A wrist watch measures this only roughly, so look at the trend and not at single low values.' },
+    intensity: { title: 'Active minutes', unit: 'min', color: 'green', kind: 'bars', noDay: true, note: 'Minutes of hard effort count twice. The WHO advises at least 150 a week.' },
     vo2max: { title: 'VO2 max', color: 'green', kind: 'line', show: v => number(v, 1), noDay: true },
     readiness: { title: 'Training readiness', color: 'green', kind: 'line', noDay: true },
     load: { title: 'Training load', color: 'orange', kind: 'line', noDay: true },
@@ -307,7 +367,7 @@ const App = (() => {
       note: 'Each bar goes from the lowest to the highest value of the day. The gap marks the average.',
     };
     return {
-      columns: ['Day', title], rows: rows(v => [show(v)]),
+      columns: ['Day', title], rows: rows(v => [show(v)]), note: METRICS[key].note,
       chart: kind === 'bars' ? Charts.bars({ ...common, values, color, format: v => show(v) + after, reference: known.length > 2 ? { value: Insights.mean(known) } : null })
         : Charts.line({ ...common, series: [{ color, values }], unit: after, dots: true, bridge: 3 }),
     };
@@ -400,7 +460,7 @@ const App = (() => {
   const STATUS = { clear: 'Clear pattern', possible: 'Possible pattern', none: 'No difference found' };
 
   function sentence(c) {
-    const size = number(Math.abs(c.difference)), more = c.difference > 0 ? 'higher' : 'lower';
+    const size = number(Math.abs(c.difference), c.digits), more = c.difference > 0 ? 'higher' : 'lower';
     if (c.status === 'none') return `No reliable difference in your ${c.name} so far.`;
     const amount = c.unit === ' min' ? `${size} minutes ${c.difference > 0 ? 'longer' : 'shorter'}` : `${size}${c.unit}${c.unit ? '' : ' points'} ${more}`;
     const when = { 'Alcohol and sleep': 'after drinks', 'Movement and sleep': 'after active days', 'Sleep and stress': 'after less than 7 hours of sleep' }[c.topic];
@@ -527,7 +587,7 @@ const App = (() => {
   function render(keepScroll) {
     const page = $('page'), top = page.scrollTop;
     $('back').hidden = !detail;
-    $('title').textContent = detail ? METRICS[detail.key].title : tab === 'today' && data()?.days[0] ? nameOfDay(data().days[0].date) : TABS.find(t => t[0] === tab)[1];
+    $('title').textContent = detail ? (detail.span === 'day' && METRICS[detail.key].dayTitle || METRICS[detail.key].title) : tab === 'today' && data()?.days[0] ? nameOfDay(data().days[0].date) : TABS.find(t => t[0] === tab)[1];
     [...$('tabs').children].forEach((button, i) => { if (TABS[i][0] === tab) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
     if (!data()) {
       page.replaceChildren(...(problem === 'locked' ? [empty('lock', 'Your health data is locked', 'Use your fingerprint, face or PIN to open it.', 'Unlock', () => phone('retry'))]

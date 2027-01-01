@@ -76,10 +76,12 @@ class HealthReaderTest {
             .record(269, *oxygen("2026-12-31T00:00:00Z", 94))
             .record(269, *oxygen("2026-12-31T01:00:00Z", 96))
             .record(269, *oxygen("2026-12-31T01:30:00Z", 0))
-        val result = read(FileType.SLEEP to night, FileType.MONITOR to monitor).nights.single()
-        assertEquals(14.5, result.breathing!!, 0.0)
-        assertEquals(95, result.oxygen)
-        assertNull(read(FileType.SLEEP to night).nights.single().breathing)
+        val result = read(FileType.SLEEP to night, FileType.MONITOR to monitor)
+        assertEquals(mapOf(NightValue.BREATHING to 145, NightValue.OXYGEN to 95, NightValue.OXYGEN_LOWEST to 94), result.nights.single().values)
+        val curve = result.curves.single { it.date == LocalDate.of(2026, 12, 31) }
+        assertEquals(14.6, curve.breathing[12]!!.toDouble() / DayCurve.BREATHING_SCALE, 0.01)
+        assertEquals(96, curve.oxygen[24])
+        assertEquals(emptyMap<NightValue, Int>(), read(FileType.SLEEP to night).nights.single().values)
     }
 
     @Test
@@ -89,13 +91,55 @@ class HealthReaderTest {
             .record(229, Triple(0, UINT32, at("2026-12-31T11:00:00Z")), Triple(2, UINT16, 390), Triple(8, ENUM, 1)) // cycling
             .record(369, Triple(0, UINT8, 55), time("2026-12-31T12:00:00Z"))
             .record(369, Triple(0, UINT8, 70), time("2026-12-31T06:00:00Z"))
+            .record(284, Triple(0, UINT16, 90), Triple(1, UINT32, at("2026-12-31T11:30:00Z")))
+            .record(339, Triple(1, UINT16, 1500), Triple(4, UINT16, 14400), time("2026-12-31T06:00:00Z"))
+            .record(412, Triple(0, UINT32, at("2026-12-31T13:00:00Z")), Triple(2, UINT32, at("2026-12-31T13:20:00Z")), Triple(5, ENUM, 0))
+            .record(412, Triple(0, UINT32, at("2026-12-31T15:00:00Z")), Triple(2, UINT32, at("2026-12-31T15:20:00Z")), Triple(5, ENUM, 1)) // deleted
             .record(378, Triple(3, UINT16, 410), Triple(4, UINT16, 380), time("2026-12-31T12:00:00Z"))
         val result = read(FileType.METRICS to metrics)
-        val day = result.days.single()
-        assertEquals(47.2, day.vo2max!!, 0.0)
-        assertEquals(55, day.readiness)
-        assertEquals(410, day.load)
+        val expected = mapOf(
+            DayValue.VO2_MAX to 472, DayValue.READINESS to 55, DayValue.LOAD to 410, DayValue.LOAD_USUAL to 380, DayValue.RACE_5K to 1500,
+            DayValue.RACE_MARATHON to 14400, DayValue.RECOVERED_AT to (Instant.parse("2026-12-31T13:00:00Z").epochSecond / 60).toInt(),
+        )
+        assertEquals(expected, result.days.single().values)
+        assertEquals(listOf(Nap(Instant.parse("2026-12-31T13:00:00Z"), Instant.parse("2026-12-31T13:20:00Z"))), result.naps)
         assertEquals(result, HealthDataCodec.decode(HealthDataCodec.encode(result)))
+    }
+
+    @Test
+    fun `joins a night that a sync split in two`() {
+        val first = FitBuilder()
+            .record(21, *sleepEvent(0, "2026-12-30T23:00:00Z"))
+            .record(275, *stage("2026-12-30T23:30:00Z", 2))
+            .record(275, *stage("2026-12-31T00:30:00Z", 3))
+            .record(346, Triple(6, UINT8, 20))
+        val second = FitBuilder()
+            .record(275, *stage("2026-12-31T00:40:00Z", 2))
+            .record(275, *stage("2026-12-31T06:00:00Z", 4))
+            .record(21, *sleepEvent(1, "2026-12-31T06:00:00Z"))
+            .record(346, Triple(4, UINT8, 88), Triple(6, UINT8, 81), Triple(11, UINT8, 2))
+            .record(382, Triple(1, UINT8, 14))
+        for (files in listOf(listOf(first, second), listOf(second, first, first))) {
+            val result = read(*files.map { FileType.SLEEP to it }.toTypedArray()).nights.single()
+            assertEquals(Duration.ofMinutes(60), result.deep)
+            assertEquals(Duration.ofMinutes(10), result.awake) // between the files
+            assertEquals(Duration.ofMinutes(350 + 60), result.asleep)
+            assertEquals(81, result.score)
+            assertEquals(mapOf(NightValue.SCORE_DURATION to 88, NightValue.AWAKENINGS to 2, NightValue.RESTLESS_MOMENTS to 14), result.values)
+        }
+    }
+
+    @Test
+    fun `counts active minutes and follows a clock that steps back`() {
+        val start = at("2026-12-31T10:00:00Z")
+        val monitor = FitBuilder()
+            .record(103, Triple(253, UINT32, start))
+            .record(55, Triple(26, UINT16, (start + 600) and 0xFFFF), Triple(33, UINT16, 3), Triple(34, UINT16, 2))
+            .record(55, Triple(26, UINT16, (start + 540) and 0xFFFF), Triple(27, UINT8, 70))
+            .record(55, Triple(26, UINT16, (start + 660) and 0xFFFF), Triple(33, UINT16, 4), Triple(34, UINT16, 0))
+        val result = read(FileType.MONITOR to monitor, FileType.MONITOR to monitor)
+        assertEquals(mapOf(DayValue.MODERATE_MINUTES to 7, DayValue.VIGOROUS_MINUTES to 2), result.days.single().values)
+        assertEquals(70, result.curves.single().heartRate[11 * 12 + 1])
     }
 
     @Test
@@ -108,9 +152,14 @@ class HealthReaderTest {
             out.writeLong(LocalDate.of(2026, 12, 31).toEpochDay())
             for (value in listOf(9000, 51, 30, 80, 20)) out.writeInt(value)
             out.writeInt(0) // activities
-            out.writeInt(0) // curves
+            out.writeInt(1)
+            out.writeLong(LocalDate.of(2026, 12, 31).toEpochDay())
+            repeat(3 * DayCurve.SLOTS) { out.writeByte(70) }
+            repeat(24) { out.writeInt(it) }
         }
-        assertEquals(listOf(Day(LocalDate.of(2026, 12, 31), 9000, 51, 30, 80, 20)), HealthDataCodec.decode(bytes.toByteArray()).days)
+        val result = HealthDataCodec.decode(bytes.toByteArray())
+        assertEquals(listOf(Day(LocalDate.of(2026, 12, 31), 9000, 51, 30, 80, 20)), result.days)
+        assertEquals(List(24) { it }, result.curves.single().steps)
     }
 
     @Test

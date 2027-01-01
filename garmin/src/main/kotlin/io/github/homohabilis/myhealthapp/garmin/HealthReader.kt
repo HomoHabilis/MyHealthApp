@@ -13,6 +13,64 @@ enum class Stage { AWAKE, LIGHT, DEEP, REM }
 
 data class StageSpan(val start: Instant, val end: Instant, val stage: Stage)
 
+/**
+ * What a watch may say about a night beyond the basics. [key] is the name on the screens, which see the stored
+ * number divided by [scale]. The history file stores the position in this list, so new ones go at the end.
+ */
+enum class NightValue(val key: String, val scale: Int = 1) {
+    /** Breaths per minute. */
+    BREATHING("breathing", 10),
+
+    /** Blood oxygen in percent. */
+    OXYGEN("oxygen"),
+    OXYGEN_LOWEST("oxygenLow"),
+    RESTLESS_MOMENTS("restless"),
+    AWAKENINGS("awakenings"),
+
+    /** The average of seven nights, and the range that the watch found to be normal for this person. */
+    HRV_WEEK("hrvWeek"),
+    HRV_NORMAL_FROM("hrvFrom"),
+    HRV_NORMAL_TO("hrvTo"),
+
+    /** 1 poor, 2 low, 3 unbalanced, 4 balanced. */
+    HRV_STATUS("hrvStatus"),
+
+    /** The parts of the sleep score, each from 0 to 100. */
+    SCORE_DURATION("scoreDuration"),
+    SCORE_DEEP("scoreDeep"),
+    SCORE_LIGHT("scoreLight"),
+    SCORE_REM("scoreRem"),
+    SCORE_AWAKE("scoreAwake"),
+    SCORE_RESTLESSNESS("scoreRestless"),
+    SCORE_RECOVERY("scoreRecovery"),
+}
+
+/** The same for a day. */
+enum class DayValue(val key: String, val scale: Int = 1) {
+    /** Running or general VO2 max, in ml/kg/min. */
+    VO2_MAX("vo2max", 10),
+
+    /** From 0 to 100. Only some models work it out. */
+    READINESS("readiness"),
+
+    /** Training load of the last days, and of the last weeks. */
+    LOAD("load"),
+    LOAD_USUAL("loadUsual"),
+
+    /** When the body has recovered from training, in minutes since 1970. */
+    RECOVERED_AT("recoveredAt"),
+
+    /** Race times the watch predicts, in seconds. */
+    RACE_5K("race5k"),
+    RACE_10K("race10k"),
+    RACE_HALF("raceHalf"),
+    RACE_MARATHON("raceMarathon"),
+    MODERATE_MINUTES("moderate"),
+    VIGOROUS_MINUTES("vigorous"),
+}
+
+data class Nap(val start: Instant, val end: Instant)
+
 /** One night, filed under the date it ended. Null means that the watch did not record the value. */
 data class Night(
     val date: LocalDate,
@@ -29,10 +87,7 @@ data class Night(
     val hrv: Int?,
     /** In order of time, and empty when the watch gave no stages. */
     val stages: List<StageSpan> = emptyList(),
-    /** Average breaths per minute while asleep. */
-    val breathing: Double? = null,
-    /** Average blood oxygen while asleep, in percent. */
-    val oxygen: Int? = null,
+    val values: Map<NightValue, Int> = emptyMap(),
 ) {
     /** Time asleep, or time in bed when the watch gave no stages. */
     val asleep: Duration get() = Duration.between(start, end).minus(awake ?: Duration.ZERO)
@@ -45,8 +100,7 @@ data class Night(
             averageHeartRate = averageHeartRate ?: other.averageHeartRate,
             lowestHeartRate = lowestHeartRate ?: other.lowestHeartRate,
             hrv = hrv ?: other.hrv,
-            breathing = breathing ?: other.breathing,
-            oxygen = oxygen ?: other.oxygen,
+            values = other.values + values,
         )
     }
 }
@@ -58,12 +112,7 @@ data class Day(
     val averageStress: Int?,
     val bodyBatteryHigh: Int?,
     val bodyBatteryLow: Int?,
-    /** Running or general VO2 max, in ml/kg/min. */
-    val vo2max: Double? = null,
-    /** Garmin's training readiness, from 0 to 100. Only some models work it out. */
-    val readiness: Int? = null,
-    /** Garmin's acute training load. */
-    val load: Int? = null,
+    val values: Map<DayValue, Int> = emptyMap(),
 ) {
     /** Takes missing values from another record of the same day. Steps only ever grow, so the larger count is the later one. */
     fun filledFrom(other: Day) = Day(
@@ -73,9 +122,7 @@ data class Day(
         averageStress = averageStress ?: other.averageStress,
         bodyBatteryHigh = listOfNotNull(bodyBatteryHigh, other.bodyBatteryHigh).maxOrNull(),
         bodyBatteryLow = listOfNotNull(bodyBatteryLow, other.bodyBatteryLow).minOrNull(),
-        vo2max = vo2max ?: other.vo2max,
-        readiness = readiness ?: other.readiness,
-        load = load ?: other.load,
+        values = other.values + values,
     )
 }
 
@@ -90,8 +137,8 @@ data class Activity(
 )
 
 /**
- * How a day went, by local clock time. The first three lists hold one average per five minutes, and null where
- * the watch has no value.
+ * How a day went, by local clock time. Each list holds one average per five minutes, and null where the watch has
+ * no value, except for the steps.
  */
 data class DayCurve(
     val date: LocalDate,
@@ -100,6 +147,10 @@ data class DayCurve(
     val bodyBattery: List<Int?>,
     /** Steps in each hour. Steps from before the first file of the day cannot be placed and are left out. */
     val steps: List<Int>,
+    /** Breaths per minute, times [BREATHING_SCALE]. */
+    val breathing: List<Int?> = NO_VALUES,
+    /** Blood oxygen in percent. */
+    val oxygen: List<Int?> = NO_VALUES,
 ) {
     fun filledFrom(other: DayCurve) = DayCurve(
         date,
@@ -107,10 +158,14 @@ data class DayCurve(
         stress.zip(other.stress) { a, b -> a ?: b },
         bodyBattery.zip(other.bodyBattery) { a, b -> a ?: b },
         steps.zip(other.steps) { a, b -> maxOf(a, b) },
+        breathing.zip(other.breathing) { a, b -> a ?: b },
+        oxygen.zip(other.oxygen) { a, b -> a ?: b },
     )
 
     companion object {
         const val SLOTS = 24 * 12
+        const val BREATHING_SCALE = 5
+        val NO_VALUES = List<Int?>(SLOTS) { null }
     }
 }
 
@@ -119,6 +174,7 @@ data class HealthData(
     val days: List<Day>,
     val activities: List<Activity>,
     val curves: List<DayCurve> = emptyList(),
+    val naps: List<Nap> = emptyList(),
 ) {
     /** Joins two sources. Where both know a value, this one wins. */
     fun filledFrom(other: HealthData): HealthData {
@@ -135,6 +191,7 @@ data class HealthData(
             days,
             join(activities, other.activities, { it.start }) { mine, _ -> mine },
             curves,
+            join(naps, other.naps, { it.start }) { mine, _ -> mine },
         )
     }
 
@@ -147,18 +204,27 @@ data class HealthData(
 
 /** Turns the files from the watch into nights, days and activities, newest first. */
 class HealthReader(private val zone: ZoneId) {
-    /** One sleep, as its stages or, from Garmin's summaries, as the seconds spent in each stage. */
-    private class Sleep(val start: Long, val end: Long, val stages: List<Pair<Long, Int>>, val score: Int?, val totals: Map<Int, Long>? = null)
-    /** The last value of each day, whatever order the files come in. */
-    private inner class Latest<T : Any> {
-        private val byDate = mutableMapOf<LocalDate, Pair<Long, T>>()
+    /**
+     * One sleep, as its stages or, from Garmin's summaries, as the seconds spent in each stage. Each stage carries the
+     * time at which it ended.
+     */
+    private data class Sleep(
+        val start: Long,
+        val end: Long,
+        val stages: List<Pair<Long, Int>>,
+        val score: Int?,
+        val totals: Map<Int, Long>? = null,
+        val values: Map<NightValue, Int> = emptyMap(),
+    )
+
+    /** The last value of each kind for each day, whatever order the files come in. */
+    private inner class Latest<K : Any> {
+        private val byDate = mutableMapOf<LocalDate, MutableMap<K, Pair<Long, Int>>>()
         val dates get() = byDate.keys
-        fun add(time: Long, value: T) {
-            val date = dateOf(time)
-            val known = byDate[date]
-            if (known == null || time >= known.first) byDate[date] = time to value
+        fun add(time: Long, kind: K, value: Int?) {
+            if (value != null) byDate.getOrPut(dateOf(time)) { mutableMapOf() }.merge(kind, time to value) { old, new -> if (new.first >= old.first) new else old }
         }
-        operator fun get(date: LocalDate) = byDate[date]?.second
+        operator fun get(date: LocalDate): Map<K, Int> = byDate[date]?.mapValues { it.value.second }.orEmpty()
     }
 
     private data class Steps(val time: Long, val activity: Int, val total: Long)
@@ -171,9 +237,11 @@ class HealthReader(private val zone: ZoneId) {
     private val bodyBattery = Samples()
     private val breaths = Samples()
     private val oxygen = Samples()
-    private val vo2maxes = Latest<Double>()
-    private val readiness = Latest<Int>()
-    private val loads = Latest<Int>()
+    private val dayValues = Latest<DayValue>()
+    private val hrvValues = Latest<NightValue>()
+    /** Minutes of moderate and of vigorous movement, by the time they were counted. */
+    private val movement = mutableMapOf<Long, Pair<Int, Int>>()
+    private val naps = sortedMapOf<Instant, Nap>()
     private val steps = mutableListOf<Steps>()
     private val activities = sortedMapOf<Instant, Activity>()
     private val summaries = mutableMapOf<LocalDate, Day>()
@@ -184,7 +252,7 @@ class HealthReader(private val zone: ZoneId) {
         FileType.HRV_STATUS -> addHrv(records)
         FileType.ACTIVITY -> addActivity(records)
         FileType.METRICS -> addMetrics(records)
-    }
+    }.also { addNaps(records) }
 
     /** A day as Garmin Connect summed it up. Fills what the files from the watch do not say. */
     fun add(day: Day) {
@@ -209,7 +277,7 @@ class HealthReader(private val zone: ZoneId) {
     }
 
     fun read(): HealthData {
-        val nights = sleeps.map(::toNight)
+        val nights = joinParts(sleeps).map(::toNight)
             .groupBy { it.date }
             .map { (_, sameDate) ->
                 sameDate.sortedWith(compareByDescending<Night> { it.stages.isNotEmpty() }.thenByDescending { Duration.between(it.start, it.end) })
@@ -218,9 +286,15 @@ class HealthReader(private val zone: ZoneId) {
         val hearts = byDay(heartRates)
         val stresses = byDay(stress)
         val batteries = byDay(bodyBattery)
+        val breathing = byDay(breaths)
+        val oxygens = byDay(oxygen)
         val stepsByDate = stepsByDate()
-        val dates = hearts.keys + stresses.keys + batteries.keys + stepsByDate.keys + restingByDate.keys + summaries.keys +
-            vo2maxes.dates + readiness.dates + loads.dates
+        for ((date, minutes) in movement.entries.groupBy({ dateOf(it.key - 1) }, { it.value })) {
+            val midday = GarminTime.fromEpochSeconds(date.atTime(12, 0).atZone(zone).toEpochSecond())
+            dayValues.add(midday, DayValue.MODERATE_MINUTES, minutes.sumOf { it.first })
+            dayValues.add(midday, DayValue.VIGOROUS_MINUTES, minutes.sumOf { it.second })
+        }
+        val dates = hearts.keys + stresses.keys + batteries.keys + stepsByDate.keys + restingByDate.keys + summaries.keys + dayValues.dates
         val days = dates.map { date ->
             val day = Day(
                 date = date,
@@ -229,18 +303,16 @@ class HealthReader(private val zone: ZoneId) {
                 averageStress = stresses[date]?.average,
                 bodyBatteryHigh = batteries[date]?.high,
                 bodyBatteryLow = batteries[date]?.low,
-                vo2max = vo2maxes[date],
-                readiness = readiness[date],
-                load = loads[date],
+                values = dayValues[date],
             )
             summaries[date]?.let(day::filledFrom) ?: day
         }
         val hourly = stepsByHour()
-        val empty = List<Int?>(DayCurve.SLOTS) { null }
-        val curves = (hearts.keys + stresses.keys + batteries.keys + hourly.keys).map { date ->
+        val empty = DayCurve.NO_VALUES
+        val curves = (hearts.keys + stresses.keys + batteries.keys + hourly.keys + breathing.keys + oxygens.keys).map { date ->
             DayCurve(
                 date, hearts[date]?.slots ?: empty, stresses[date]?.slots ?: empty, batteries[date]?.slots ?: empty,
-                hourly[date]?.toList() ?: List(24) { 0 },
+                hourly[date]?.toList() ?: List(24) { 0 }, breathing[date]?.slots ?: empty, oxygens[date]?.slots ?: empty,
             )
         }
         return HealthData(
@@ -248,7 +320,32 @@ class HealthReader(private val zone: ZoneId) {
             days.sortedByDescending { it.date },
             activities.values.sortedByDescending { it.start },
             curves.sortedByDescending { it.date },
+            naps.values.sortedByDescending { it.start },
         )
+    }
+
+    /**
+     * A sync in the middle of the night splits one sleep over several files. This joins the parts again, and a short
+     * gap between them counts as awake.
+     */
+    private fun joinParts(all: List<Sleep>): List<Sleep> {
+        val (summaries, recorded) = all.partition { it.totals != null }
+        val result = mutableListOf<Sleep>()
+        for (next in recorded.sortedWith(compareBy<Sleep> { it.start }.thenByDescending { it.end })) {
+            val last = result.lastOrNull()
+            if (last == null || next.start - last.end > MAX_GAP || last.stages.isEmpty() != next.stages.isEmpty()) {
+                result += next
+                continue
+            }
+            // The watch judges the whole sleep at its end, so the later part has the final score.
+            val (final, earlier) = if (next.end > last.end) next to last else last to next
+            val gap = if (next.start > last.end && next.stages.isNotEmpty()) listOf(next.start to AWAKE) else emptyList()
+            result[result.lastIndex] = Sleep(
+                last.start, final.end, last.stages + gap + next.stages.filter { it.first > maxOf(last.end, next.start) },
+                final.score ?: earlier.score, values = earlier.values + final.values,
+            )
+        }
+        return summaries + result
     }
 
     private class DaySamples(val average: Int, val high: Int, val low: Int, val slots: List<Int?>)
@@ -326,10 +423,14 @@ class HealthReader(private val zone: ZoneId) {
         val start = events.firstOrNull { it.int(1) == 0 }?.timestamp ?: stages.firstOrNull()?.first ?: return
         val end = events.lastOrNull { it.int(1) == 1 }?.timestamp ?: stages.lastOrNull()?.first ?: return
         if (end <= start) return
-        val score = records.lastOrNull { it.message == SLEEP_STATS }?.int(6)
+        val stats = records.lastOrNull { it.message == SLEEP_STATS }
+        val values = mutableMapOf<NightValue, Int>()
+        for ((value, field) in SCORE_FIELDS) stats?.int(field)?.takeIf { it in 0..100 }?.let { values[value] = it }
+        stats?.int(11)?.let { values[NightValue.AWAKENINGS] = it }
+        records.lastOrNull { it.message == RESTLESS_MOMENTS }?.int(1)?.let { values[NightValue.RESTLESS_MOMENTS] = it }
         // Some watches send only "awake" placeholders when they cannot work out stages.
         val usable = stages.takeIf { list -> list.any { it.second > AWAKE } }.orEmpty()
-        sleeps += Sleep(start, end, usable, score)
+        sleeps += Sleep(start, end, usable, stats?.int(6), values = values)
     }
 
     private fun toNight(sleep: Sleep): Night {
@@ -351,6 +452,13 @@ class HealthReader(private val zone: ZoneId) {
             lowest = minOf(lowest, rate)
         }
         val date = dateOf(sleep.end)
+        val values = sleep.values + hrvValues[date] + buildMap {
+            average(breaths, sleep)?.let { put(NightValue.BREATHING, Math.round(it * NightValue.BREATHING.scale / DayCurve.BREATHING_SCALE).toInt()) }
+            average(oxygen, sleep)?.let { put(NightValue.OXYGEN, Math.round(it).toInt()) }
+            var lowestOxygen = Int.MAX_VALUE
+            oxygen.forEach(sleep.start, sleep.end) { _, value -> lowestOxygen = minOf(lowestOxygen, value) }
+            if (lowestOxygen <= 100) put(NightValue.OXYGEN_LOWEST, lowestOxygen)
+        }
         return Night(
             date = date,
             start = GarminTime.toInstant(sleep.start),
@@ -364,15 +472,14 @@ class HealthReader(private val zone: ZoneId) {
             lowestHeartRate = lowest.takeIf { count > 0 },
             hrv = hrvByDate[date],
             stages = spans,
-            breathing = breaths.average(sleep)?.let { Math.round(it * 10) / 10.0 },
-            oxygen = oxygen.average(sleep)?.let { Math.round(it).toInt() },
+            values = values,
         )
     }
 
-    private fun Samples.average(sleep: Sleep): Double? {
+    private fun average(samples: Samples, sleep: Sleep): Double? {
         var sum = 0L
         var count = 0
-        forEach(sleep.start, sleep.end) { _, value ->
+        samples.forEach(sleep.start, sleep.end) { _, value ->
             sum += value
             count++
         }
@@ -381,28 +488,32 @@ class HealthReader(private val zone: ZoneId) {
 
     private fun addMonitoring(records: List<FitRecord>) {
         var clock: Long? = null
+        val minutes = mutableMapOf<Long, Pair<Int, Int>>()
         for (record in records) {
             when (record.message) {
                 MONITORING_INFO -> clock = record.timestamp ?: clock
                 MONITORING -> {
-                    // Most records carry only the low 16 bits of the time.
+                    // Most records carry only the low 16 bits of the time. It can also step back a little.
                     val short = record.long(26)
                     val last = clock
                     val time = when {
                         record.timestamp != null -> record.timestamp
-                        short != null && last != null -> last + ((short - (last and 0xFFFF)) and 0xFFFF)
+                        short != null && last != null -> last + (short - last).toShort()
                         else -> last
                     } ?: continue
                     clock = time
                     record.int(27)?.takeIf { it > 0 }?.let { heartRates.add(time, it) }
                     val activity = record.int(5) ?: record.int(24)?.let { it and 0x1F } ?: -1
                     record.long(3)?.let { steps += Steps(time, activity, it) }
+                    val moderate = record.int(33) ?: 0
+                    val vigorous = record.int(34) ?: 0
+                    if (moderate > 0 || vigorous > 0) minutes.merge(time, moderate to vigorous) { a, b -> a.first + b.first to a.second + b.second }
                 }
                 RESTING_HEART_RATE -> record.timestamp?.let { time ->
                     (record.int(1) ?: record.int(0))?.takeIf { it > 0 }?.let { restingByDate[dateOf(time)] = it }
                 }
                 RESPIRATION -> record.timestamp?.let { time ->
-                    record.scaled(0, 100.0)?.takeIf { it >= 1 && it < 100 }?.let { breaths.add(time, Math.round(it).toInt()) }
+                    record.scaled(0, 100.0)?.takeIf { it >= 1 && it <= 50 }?.let { breaths.add(time, Math.round(it * DayCurve.BREATHING_SCALE).toInt()) }
                 }
                 OXYGEN -> record.timestamp?.let { time -> record.int(0)?.takeIf { it in 1..100 }?.let { oxygen.add(time, it) } }
                 STRESS -> (record.long(1) ?: record.timestamp)?.let { time ->
@@ -411,18 +522,39 @@ class HealthReader(private val zone: ZoneId) {
                 }
             }
         }
+        // The same file can come twice, once from the watch and once from an export.
+        movement += minutes
     }
 
     private fun addMetrics(records: List<FitRecord>) {
+        // Some records carry no time of their own and belong to the one before them, or else to the file.
+        var clock = records.firstOrNull { it.message == FILE_ID }?.long(4)
         for (record in records) {
+            clock = record.timestamp ?: record.long(0).takeIf { record.message == MAX_MET } ?: clock
+            val time = clock ?: continue
             when (record.message) {
-                MAX_MET -> (record.long(0) ?: record.timestamp)?.let { time ->
-                    // Cycling has a value of its own, which would make the trend jump.
-                    if (record.int(8) != CYCLING) record.scaled(2, 10.0)?.takeIf { it > 0 }?.let { vo2maxes.add(time, it) }
+                // Cycling has a value of its own, which would make the trend jump.
+                MAX_MET -> if (record.int(8) != CYCLING) dayValues.add(time, DayValue.VO2_MAX, record.positive(2))
+                TRAINING_READINESS -> dayValues.add(time, DayValue.READINESS, record.int(0)?.takeIf { it in 1..100 })
+                TRAINING_LOAD -> {
+                    dayValues.add(time, DayValue.LOAD, record.int(3))
+                    dayValues.add(time, DayValue.LOAD_USUAL, record.int(4))
                 }
-                TRAINING_READINESS -> record.timestamp?.let { time -> record.int(0)?.takeIf { it in 1..100 }?.let { readiness.add(time, it) } }
-                TRAINING_LOAD -> record.timestamp?.let { time -> record.int(3)?.let { loads.add(time, it) } }
+                RECOVERY -> record.int(0)?.let { minutes ->
+                    dayValues.add(time, DayValue.RECOVERED_AT, ((record.long(1) ?: time) + GarminTime.EPOCH).floorDiv(60L).toInt() + minutes)
+                }
+                RACE_PREDICTION -> RACES.forEachIndexed { i, race -> dayValues.add(time, race, record.positive(i + 1)) }
             }
+        }
+    }
+
+    private fun FitRecord.positive(field: Int) = int(field)?.takeIf { it > 0 }
+
+    private fun addNaps(records: List<FitRecord>) {
+        for (record in records.filter { it.message == NAP }) {
+            val start = GarminTime.toInstant(record.long(0) ?: continue)
+            val end = GarminTime.toInstant(record.long(2) ?: continue)
+            if (record.int(5) == 1) naps.remove(start) else if (end > start) naps[start] = Nap(start, end)
         }
     }
 
@@ -437,7 +569,12 @@ class HealthReader(private val zone: ZoneId) {
     private fun addHrv(records: List<FitRecord>) {
         for (record in records.filter { it.message == HRV_SUMMARY }) {
             val time = record.timestamp ?: continue
-            record.scaled(1, 128.0)?.let { hrvByDate[dateOf(time)] = Math.round(it).toInt() }
+            fun milliseconds(field: Int) = record.scaled(field, 128.0)?.takeIf { it > 0 }?.let { Math.round(it).toInt() }
+            milliseconds(1)?.let { hrvByDate[dateOf(time)] = it }
+            hrvValues.add(time, NightValue.HRV_WEEK, milliseconds(0))
+            hrvValues.add(time, NightValue.HRV_NORMAL_FROM, milliseconds(4))
+            hrvValues.add(time, NightValue.HRV_NORMAL_TO, milliseconds(5))
+            hrvValues.add(time, NightValue.HRV_STATUS, record.int(6)?.takeIf { it in 1..4 })
         }
     }
 
@@ -462,11 +599,13 @@ class HealthReader(private val zone: ZoneId) {
     companion object {
         /** The messages this class understands. */
         val MESSAGES by lazy { setOf(SESSION, EVENT, MONITORING, MONITORING_INFO, RESTING_HEART_RATE, STRESS, SLEEP_STAGE, SLEEP_STATS, HRV_SUMMARY,
-            RESPIRATION, OXYGEN, MAX_MET, TRAINING_READINESS, TRAINING_LOAD) }
+            RESPIRATION, OXYGEN, MAX_MET, TRAINING_READINESS, TRAINING_LOAD, RECOVERY, RACE_PREDICTION, RESTLESS_MOMENTS, NAP, FILE_ID) }
 
         private val SAME_START: Duration = Duration.ofMinutes(2)
         private const val MAX_FIRST_STEPS = 500
+        private const val MAX_GAP = 3600L
 
+        private const val FILE_ID = 0
         private const val SESSION = 18
         private const val EVENT = 21
         private const val MONITORING = 55
@@ -476,12 +615,22 @@ class HealthReader(private val zone: ZoneId) {
         private const val MAX_MET = 229
         private const val OXYGEN = 269
         private const val SLEEP_STAGE = 275
+        private const val RECOVERY = 284
         private const val RESPIRATION = 297
+        private const val RACE_PREDICTION = 339
         private const val SLEEP_STATS = 346
         private const val TRAINING_READINESS = 369
         private const val HRV_SUMMARY = 370
         private const val TRAINING_LOAD = 378
+        private const val RESTLESS_MOMENTS = 382
+        private const val NAP = 412
         private const val CYCLING = 1
+
+        private val RACES = listOf(DayValue.RACE_5K, DayValue.RACE_10K, DayValue.RACE_HALF, DayValue.RACE_MARATHON)
+        private val SCORE_FIELDS = mapOf(
+            NightValue.SCORE_AWAKE to 1, NightValue.SCORE_DEEP to 3, NightValue.SCORE_DURATION to 4, NightValue.SCORE_LIGHT to 5,
+            NightValue.SCORE_RECOVERY to 8, NightValue.SCORE_REM to 9, NightValue.SCORE_RESTLESSNESS to 10,
+        )
 
         private const val SLEEP_EVENT = 74
         private const val AWAKE = 1
