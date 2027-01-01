@@ -2,7 +2,7 @@
 
 A personal Android app that reads health data straight from a Garmin Forerunner over Bluetooth, without a Garmin account and without a cloud. It is not made or endorsed by Garmin.
 
-**Status: first test version.** It pairs, downloads the watch's files, stores them encrypted and shows them as graphs, trends and insights. Water, alcoholic drinks and blood pressure can be logged by hand. The sync works with a Forerunner 255; sleep and activity files from a real watch are still to be tested.
+**Status: first test version.** It pairs, downloads the watch's files, stores them encrypted and shows them as graphs, trends and insights, including breathing, blood oxygen, VO2 max and training load where the watch records them. Water, alcoholic drinks and blood pressure can be logged by hand. The sync works with a Forerunner 255; sleep and activity files from a real watch are still to be tested.
 
 ## Privacy
 

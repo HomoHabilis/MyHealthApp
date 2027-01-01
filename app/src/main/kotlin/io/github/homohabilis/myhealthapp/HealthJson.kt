@@ -28,6 +28,8 @@ object HealthJson {
                 .putOpt("hr", night.averageHeartRate)
                 .putOpt("hrLow", night.lowestHeartRate)
                 .putOpt("hrv", night.hrv)
+                .putOpt("breathing", night.breathing)
+                .putOpt("oxygen", night.oxygen)
         }))
         .put("days", JSONArray(data.days.map { day ->
             JSONObject()
@@ -37,6 +39,9 @@ object HealthJson {
                 .putOpt("stress", day.averageStress)
                 .putOpt("bbHigh", day.bodyBatteryHigh)
                 .putOpt("bbLow", day.bodyBatteryLow)
+                .putOpt("vo2max", day.vo2max)
+                .putOpt("readiness", day.readiness)
+                .putOpt("load", day.load)
                 .putOpt("hr", range(curves[day.date]?.heartRate))
                 .putOpt("bb", range(curves[day.date]?.bodyBattery))
         }))

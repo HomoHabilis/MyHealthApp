@@ -30,6 +30,11 @@ test('a drink after midnight counts for the evening before', () => {
   assert.deepEqual(History.values({ entries }, 'water'), { '2027-01-01': 0.25 });
 });
 
+test('fitness and sleep values come by date', () => {
+  assert.deepEqual(History.values({ days: [{ date: 'a', vo2max: 47.2 }, { date: 'b' }] }, 'vo2max'), { a: 47.2 });
+  assert.deepEqual(History.values({ nights: [{ date: 'a', breathing: 14.5 }, { date: 'b' }] }, 'breathing'), { a: 14.5 });
+});
+
 test('days without heart rate are left out', () => {
   const hr = { low: 60, high: 90, mean: 75 };
   assert.deepEqual(History.values({ days: [{ date: 'a', hr }, { date: 'b' }] }, 'hr'), { a: hr });

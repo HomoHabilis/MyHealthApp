@@ -15,7 +15,8 @@ import java.util.zip.InflaterInputStream
 
 /** Stores years of health data in one small file, which opens far faster than thousands of original files. */
 object HealthDataCodec {
-    private const val VERSION = 1
+    /** Version 1 had no breathing, blood oxygen, VO2 max, training readiness or training load. */
+    private const val VERSION = 2
     private const val NONE = Int.MIN_VALUE
     private const val NO_SAMPLE = 0xFF
 
@@ -40,10 +41,15 @@ object HealthDataCodec {
                     out.writeLong(span.end.epochSecond)
                     out.writeByte(span.stage.ordinal)
                 }
+                out.writeDouble(night.breathing ?: Double.NaN)
+                number(night.oxygen)
             }
             list(data.days) { day ->
                 out.writeLong(day.date.toEpochDay())
                 for (value in listOf(day.steps, day.restingHeartRate, day.averageStress, day.bodyBatteryHigh, day.bodyBatteryLow)) number(value)
+                out.writeDouble(day.vo2max ?: Double.NaN)
+                number(day.readiness)
+                number(day.load)
             }
             list(data.activities) { activity ->
                 out.writeLong(activity.start.toEpochMilli())
@@ -69,14 +75,17 @@ object HealthDataCodec {
         fun time() = Instant.ofEpochSecond(input.readLong())
         fun samples() = List(DayCurve.SLOTS) { input.readUnsignedByte().takeIf { it != NO_SAMPLE } }
         fun <T> list(read: () -> T) = List(input.readInt()) { read() }
-        if (input.readByte().toInt() != VERSION) throw IOException("Unknown history format")
+        val version = input.readByte().toInt()
+        if (version !in 1..VERSION) throw IOException("Unknown history format")
+        fun newNumber() = if (version >= 2) number() else null
+        fun newDecimal() = if (version >= 2) input.readDouble().takeUnless { it.isNaN() } else null
         // Arguments are read in the order they were written.
         HealthData(
             nights = list {
                 Night(date(), time(), time(), seconds(), seconds(), seconds(), seconds(), number(), number(), number(), number(),
-                    list { StageSpan(time(), time(), Stage.entries[input.readByte().toInt()]) })
+                    list { StageSpan(time(), time(), Stage.entries[input.readByte().toInt()]) }, newDecimal(), newNumber())
             },
-            days = list { Day(date(), number(), number(), number(), number(), number()) },
+            days = list { Day(date(), number(), number(), number(), number(), number(), newDecimal(), newNumber(), newNumber()) },
             activities = list {
                 Activity(Instant.ofEpochMilli(input.readLong()), number(), input.readLong().takeIf { it >= 0 }?.let(Duration::ofMillis),
                     input.readDouble().takeUnless { it.isNaN() }, number(), number())
