@@ -20,5 +20,5 @@ timeout 90 monkeydo bin/test.prg $device -t | tee /tmp/test.log
 grep -q '^PASSED' /tmp/test.log || { echo "The tests did not pass"; failed=1; }
 
 timeout 60 monkeydo bin/sample.prg $device &
-python3 -I picture.py /tmp/Xvfb_screen0 bin
+python3 -I picture.py /tmp/Xvfb_screen0 bin 80,184,260,260
 exit ${failed:-0}

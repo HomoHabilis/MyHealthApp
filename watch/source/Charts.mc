@@ -17,7 +17,8 @@ module Charts {
         var values = Store.totals(kind, count, now), most = 0, sum = 0, days = 0;
         for (var i = 0; i < count; i++) {
             if (values[i] > most) { most = values[i]; }
-            if (values[i] > 0) { sum += values[i]; days++; }
+            // Today is not over, so it would pull the average for water down.
+            if (values[i] > 0 && (kind == Store.ALCOHOL || i < count - 1)) { sum += values[i]; days++; }
         }
         heading(dc, kind, kind == Store.WATER ? "Water today" : "Alcohol tonight");
         Look.figure(dc, w / 2, h * 0.27, Graphics.FONT_NUMBER_MILD, Store.amount(kind, values[count - 1]), Store.unit(kind), Look.INK);
@@ -44,7 +45,7 @@ module Charts {
                 Look.text(dc, left + step * (i + 0.5), y, Graphics.FONT_XTINY, WEEKDAYS[(today - count + 1 + i + 4) % 7], i == count - 1 ? Look.INK : Look.QUIET, Look.CENTER);
             }
         }
-        var note = days == 0 ? "START to log" : kind == Store.WATER ? "avg " + Store.amount(kind, sum / days) + " L" : days + (days == 1 ? " day, " : " days, ") + Store.amount(kind, sum) + " g";
+        var note = days == 0 ? (most == 0 ? "START to log" : "") : kind == Store.WATER ? "usually " + Store.amount(kind, (sum / days + 50) / 100 * 100) + " L" : Store.amount(kind, sum) + " g in " + days + (days == 1 ? " day" : " days");
         Look.text(dc, w / 2, h * 0.89, Graphics.FONT_XTINY, note, Look.QUIET, Look.CENTER);
     }
 

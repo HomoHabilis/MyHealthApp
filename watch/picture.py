@@ -34,7 +34,7 @@ def png(rows):
 
 
 def main(source, target):
-    seen, end = set(), time.time() + 62
+    seen, end = set(), time.time() + 56
     while time.time() < end:
         time.sleep(1)
         width, height, rows = read(source)

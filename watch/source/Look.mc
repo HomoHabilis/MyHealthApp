@@ -63,7 +63,7 @@ module Look {
     function pages(dc as Graphics.Dc, page as Number, count as Number) as Void {
         var middle = dc.getWidth() / 2, radius = middle - 9;
         for (var i = 0; i < count; i++) {
-            var angle = Math.toRadians(180 - (i - (count - 1) / 2.0) * 7);
+            var angle = Math.toRadians(180 + (i - (count - 1) / 2.0) * 7);
             dc.setColor(i == page ? INK : FAINT, Graphics.COLOR_TRANSPARENT);
             dc.fillCircle(middle + radius * Math.cos(angle), middle - radius * Math.sin(angle), i == page ? 4 : 3);
         }
