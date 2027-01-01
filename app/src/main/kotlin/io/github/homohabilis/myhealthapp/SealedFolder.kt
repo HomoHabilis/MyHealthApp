@@ -28,6 +28,8 @@ class SealedFolder(private val directory: File, private val vault: Vault, privat
         if (!File(directory, name).delete()) throw IOException("Could not delete a file")
     }
 
+    fun holds(name: String) = File(directory, name).exists()
+
     /** Whether a readable copy of this size is here. */
     fun has(name: String, size: Long): Boolean {
         val file = File(directory, name)

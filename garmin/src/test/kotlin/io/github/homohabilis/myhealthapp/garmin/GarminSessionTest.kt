@@ -55,6 +55,9 @@ class GarminSessionTest {
         override fun onSyncFinished(result: SyncResult) { this.result = result }
         override fun onSyncFailed(reason: String) { failure = reason }
         override fun onLog(line: String) { log += line }
+        var asked: Any? = null
+        var answer: Any? = null
+        override fun onAppRequest(request: Any?): Any? { asked = request; return answer }
     }
 
     private fun watch() = FakeWatch(mapOf(run to bigRun, monitor to fit(32), sleep to fit(49)))
@@ -163,5 +166,64 @@ class GarminSessionTest {
             startSync()
         }
         assertEquals(3, phone.result?.received)
+    }
+
+    /** A web request as the watch sends it, by the field numbers that Gadgetbridge documents. */
+    private fun webRequest(url: String, body: ByteArray): ByteArray {
+        fun field(number: Int, content: ByteArray): ByteArray {
+            val size = content.size
+            val length = if (size < 128) byteArrayOf(size.toByte()) else byteArrayOf((size and 127 or 128).toByte(), (size shr 7).toByte())
+            return byteArrayOf((number * 8 + 2).toByte()) + length + content
+        }
+        return field(2, field(1, field(1, url.toByteArray()) + byteArrayOf(16, 3) + field(4, body)))
+    }
+
+    private fun Phone.receive(watch: FakeWatch, id: Int, message: ByteArray, partSize: Int) = run {
+        for (start in message.indices step partSize) {
+            val part = message.copyOfRange(start, minOf(start + partSize, message.size))
+            watch.send(MessageType.PROTOBUF_REQUEST) { u16(id).u32(start.toLong()).u32(message.size.toLong()).u32(part.size.toLong()).bytes(part) }
+        }
+    }
+
+    private val asked = mapOf("v" to 1, "add" to List(30) { listOf(1_798_767_308 + it, 0, 250) })
+
+    @Test
+    fun `answers the watch app in parts`() {
+        val watch = watch()
+        val phone = Phone(watch).run { start() }
+        phone.answer = mapOf("added" to List(300) { it })
+        phone.receive(watch, 7, webRequest("https://myhealthapp.invalid/watch", MonkeyValue.encode(asked)), 375)
+        assertEquals(asked, phone.asked)
+
+        val parts = watch.received.filter { it.type == MessageType.PROTOBUF_RESPONSE }.map { it.reader() }
+        assertTrue(parts.size > 3)
+        var whole = ByteArray(0)
+        for (reader in parts) {
+            assertEquals(7, reader.u16())
+            assertEquals(whole.size.toLong(), reader.u32())
+            reader.u32()
+            whole += reader.bytes(reader.u32().toInt())
+        }
+        // Ends with the encoded value and the response type.
+        val value = MonkeyValue.encode(phone.answer)
+        assertArrayEquals(value + byteArrayOf(48, 0), whole.copyOfRange(whole.size - value.size - 2, whole.size))
+        assertFalse(phone.log.any { "250" in it })
+    }
+
+    @Test
+    fun `says so when there is no answer, and turns down other requests`() {
+        val watch = watch()
+        val phone = Phone(watch).run { start() }
+        phone.receive(watch, 8, webRequest("https://myhealthapp.invalid/watch", MonkeyValue.encode(mapOf("v" to 1))), 375)
+        // Service 2, response 2, status 100, web status 503.
+        assertArrayEquals(byteArrayOf(18, 9, 18, 7, 8, 100, 16, 0xF7.toByte(), 3, 48, 0), watch.received.last().payload.drop(14).toByteArray())
+
+        phone.asked = null
+        phone.receive(watch, 9, webRequest("https://example.com/", MonkeyValue.encode(asked)), 375)
+        phone.receive(watch, 10, byteArrayOf(66, 1, 0), 375)
+        assertNull(phone.asked)
+        val refusal = watch.received.last().reader()
+        assertEquals(listOf(MessageType.PROTOBUF_REQUEST, 0, 10, 0L, 1, 100),
+            listOf<Any>(refusal.u16(), refusal.u8(), refusal.u16(), refusal.u32(), refusal.u8(), refusal.u8()))
     }
 }

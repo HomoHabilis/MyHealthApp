@@ -40,6 +40,9 @@ class GarminSession(
         fun onSyncFinished(result: SyncResult)
         fun onSyncFailed(reason: String)
 
+        /** Our app on the watch asks something. Return the answer, or null if there is none right now. */
+        fun onAppRequest(request: Any?): Any? = null
+
         /** Protocol steps for troubleshooting. Never contains health data. */
         fun onLog(line: String)
     }
@@ -74,6 +77,10 @@ class GarminSession(
     private var ready = false
     private var watchName = "Garmin watch"
     private var sync: Sync? = null
+
+    /** Messages that arrive or leave in parts, by their number. */
+    private val arriving = HashMap<Int, ByteArray>()
+    private val leaving = HashMap<Int, ByteArray>()
 
     /** Call once notifications are enabled. */
     fun start() {
@@ -160,16 +167,67 @@ class GarminSession(
                 // This app does not forward phone notifications.
                 respond(message.type) { u8(NOTIFICATIONS_DISABLED).u8(enable).u8(0) }
             }
-            MessageType.PROTOBUF_REQUEST, MessageType.PROTOBUF_RESPONSE -> {
-                // Weather, calendar and similar services, which this app does not offer.
-                val requestId = reader.u16()
-                val offset = reader.u32()
-                respond(message.type) { u16(requestId).u32(offset).u8(PROTOBUF_DISCARDED).u8(PROTOBUF_UNKNOWN_REQUEST) }
-            }
+            MessageType.PROTOBUF_REQUEST, MessageType.PROTOBUF_RESPONSE -> onProtobuf(message.type, reader)
             MUSIC_CAPABILITIES -> respond(message.type) { u8(0) }
             in PLAIN_ACK -> respond(message.type)
             else -> log("Unhandled message type ${message.type}")
         }
+    }
+
+    /**
+     * Web requests of our own watch app get an answer. Weather, calendar and similar services are turned down,
+     * because this app does not offer them.
+     */
+    private fun onProtobuf(type: Int, reader: Reader) {
+        val id = reader.u16()
+        val offset = reader.u32()
+        fun acknowledge(kept: Boolean) = respond(type) {
+            u16(id).u32(offset).u8(if (kept) 0 else PROTOBUF_DISCARDED).u8(if (kept) 0 else PROTOBUF_UNKNOWN_REQUEST)
+        }
+        if (type != MessageType.PROTOBUF_REQUEST) return acknowledge(kept = false)
+        val total = reader.u32()
+        val part = reader.bytes(reader.u32().coerceIn(-1, Int.MAX_VALUE.toLong()).toInt())
+        val before = if (offset == 0L) ByteArray(0) else arriving[id]
+        if (before == null || before.size.toLong() != offset || total > MAX_REQUEST || (offset == 0L && !AppRequest.mayStart(part))) {
+            arriving -= id
+            return acknowledge(kept = false)
+        }
+        val data = before + part
+        if (data.size < total) {
+            if (arriving.size >= MAX_ARRIVING) arriving.clear()
+            arriving[id] = data
+            return acknowledge(kept = true)
+        }
+        arriving -= id
+        val request = try {
+            AppRequest.parse(data)
+        } catch (e: ProtocolException) {
+            null
+        }
+        if (request == null || !request.url.startsWith(APP_ADDRESS)) return acknowledge(kept = false)
+        if (offset == 0L) respond(type) else acknowledge(kept = true)
+        log("The watch app asked with ${request.body.size} bytes${if (request.wantsCompression) ", compression allowed" else ""}")
+        val answer = try {
+            listener.onAppRequest(MonkeyValue.decode(request.body))
+        } catch (e: ProtocolException) {
+            log("Cannot read what the watch app sent: ${e.message}, starts with ${request.body.take(4).joinToString("") { "%02x".format(it) }}")
+            null
+        }
+        val content = request.answer(answer)
+        log("Answering the watch app with ${content.size} bytes${if (answer == null) ", without data" else ""}")
+        if (leaving.size >= MAX_ARRIVING) leaving.clear()
+        leaving[id] = content
+        sendPart(id, 0)
+    }
+
+    private fun sendPart(id: Int, offset: Int) {
+        val content = leaving[id] ?: return
+        if (offset >= content.size) {
+            leaving -= id
+            return
+        }
+        val part = content.copyOfRange(offset, minOf(offset + PROTOBUF_PART, content.size))
+        write(MessageType.PROTOBUF_RESPONSE) { u16(id).u32(offset.toLong()).u32(content.size.toLong()).u32(part.size.toLong()).bytes(part) }
     }
 
     private fun onDeviceInformation(reader: Reader) {
@@ -231,6 +289,16 @@ class GarminSession(
                 if (status != Status.ACK) return failSync("The watch refused the download (status $status)")
                 val downloadStatus = reader.u8()
                 onDownloadAccepted(downloadStatus, reader.u32())
+            }
+            MessageType.PROTOBUF_RESPONSE -> {
+                if (reader.remaining < 8) return // the short form, for answers that fit into one part
+                val id = reader.u16()
+                val offset = reader.u32()
+                val kept = reader.u8()
+                val code = reader.u8()
+                if (status == Status.ACK && kept == 0 && code == 0) return sendPart(id, offset.toInt() + PROTOBUF_PART)
+                leaving -= id
+                log("The watch did not take the answer (status $status, $kept, $code)")
             }
             else -> if (status != Status.ACK) log("Message $original answered with status $status")
         }
@@ -379,6 +447,12 @@ class GarminSession(
         const val NOTIFICATIONS_DISABLED = 1
         const val PROTOBUF_DISCARDED = 1
         const val PROTOBUF_UNKNOWN_REQUEST = 100
+        const val PROTOBUF_PART = 375
+        const val MAX_REQUEST = 64 * 1024
+        const val MAX_ARRIVING = 8
+
+        /** Names ending in .invalid exist nowhere, so nothing leaves the phone if another app gets this request. */
+        const val APP_ADDRESS = "https://myhealthapp.invalid/"
         const val REQUEST_NEW = 1
         const val TRANSFER_OK = 0
         const val TRANSFER_ABORT = 2

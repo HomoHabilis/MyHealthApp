@@ -19,10 +19,9 @@ class SampleApp extends HealthApp {
         var now = Time.now().value(), water = [], alcohol = [], pressure = [];
         for (var i = 0; i < 28; i++) {
             water.add(i == 27 ? 1000 : 900 + (i * 37 % 11) * 130);
-            alcohol.add([0, 0, 148, 0, 0, 296, 345][i % 7]);
+            alcohol.add(i == 27 ? 148 : [0, 0, 148, 0, 0, 296, 345][i % 7]);
             if (i % 3 == 0) { pressure.add([now - (27 - i) * 86400 - 3600, 118 + (i * 5 % 17), 74 + (i * 3 % 11), 62]); }
         }
-        alcohol[27] = 148;
         Application.Storage.clearValues();
         Application.Storage.setValue("phone", {
             "day" => Store.dayOf(now, Store.WATER), "water" => water, "alcohol" => alcohol, "pressure" => pressure,

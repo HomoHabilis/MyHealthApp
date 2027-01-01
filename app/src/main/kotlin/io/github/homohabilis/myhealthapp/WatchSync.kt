@@ -25,7 +25,10 @@ import io.github.homohabilis.myhealthapp.garmin.SyncResult
 import io.github.homohabilis.myhealthapp.garmin.WatchFile
 import java.util.UUID
 
-/** Connects to the watch over Bluetooth, syncs once and disconnects. Everything runs on its own thread. */
+/**
+ * Connects to the watch over Bluetooth and syncs. Afterwards it stays connected while [keepLink] is set, so that
+ * the app on the watch can send its entries and fetch insights. Everything runs on its own thread.
+ */
 @SuppressLint("MissingPermission") // MainActivity asks for the permission before using this class.
 class WatchSync(private val context: Context, private val store: HealthStore, private val events: Events) {
     /** Called on the background thread. */
@@ -33,6 +36,9 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         fun onStatus(text: String)
         fun onLog(line: String)
         fun onFinished(message: String, success: Boolean)
+
+        /** The app on the watch asks something. Return null if there is no answer right now. */
+        fun onAppRequest(request: Any?): Any?
     }
 
     private val thread = HandlerThread("watch-sync").apply { start() }
@@ -49,6 +55,13 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
     private var packetSize = 20
     private var attempts = 0
     private var waitingForBond = false
+
+    /** The sync is over, and the link stays open only for the app on the watch. */
+    private var resting = false
+
+    /** Set while the app is on the screen. */
+    @Volatile
+    private var keepLink = false
 
     private val timeout = Runnable { finish("The watch stopped answering. Keep it close and try again.", false) }
 
@@ -74,6 +87,14 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
     }
 
     fun start(target: BluetoothDevice) = handler.post {
+        if (resting && target.address == device?.address) {
+            resting = false
+            restartTimeout()
+            events.onStatus("Looking for new data")
+            session?.startSync()
+            return@post
+        }
+        if (resting) disconnect()
         if (device != null) return@post
         device = target
         attempts = 0
@@ -83,6 +104,17 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         restartTimeout(PAIRING_TIMEOUT)
         if (target.bondState == BluetoothDevice.BOND_NONE && !target.createBond()) {
             finish("The phone could not start pairing.", false)
+        }
+    }
+
+    /** Without it, the watch is released as soon as nothing is being synced, so that other apps can reach it. */
+    fun keepLink(keep: Boolean) {
+        keepLink = keep
+        if (!keep) handler.post {
+            if (resting && !keepLink) {
+                disconnect()
+                events.onLog("Released the watch")
+            }
         }
     }
 
@@ -113,6 +145,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         handler.removeCallbacks(timeout)
         closeGatt()
         waitingForBond = false
+        resting = false
         device = null
     }
 
@@ -140,6 +173,8 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
             if (state == BluetoothProfile.STATE_CONNECTED) {
                 restartTimeout()
                 if (!connection.requestMtu(MTU)) discover(connection)
+            } else if (state == BluetoothProfile.STATE_DISCONNECTED && resting) {
+                disconnect()
             } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                 val wasTalking = session != null
                 closeGatt()
@@ -294,12 +329,21 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
         override fun onSyncFinished(result: SyncResult) {
             val damaged = if (result.damaged > 0) ", ${result.damaged} unreadable" else ""
             // Leaves time to send the last message.
-            handler.postDelayed({ finish("Synced: ${result.received} new, ${result.skipped} already here$damaged.", true) }, FAREWELL_DELAY)
+            val message = "Synced: ${result.received} new, ${result.skipped} already here$damaged."
+            if (keepLink) {
+                resting = true
+                handler.removeCallbacks(timeout)
+                events.onFinished(message, true)
+            } else {
+                handler.postDelayed({ finish(message, true) }, FAREWELL_DELAY)
+            }
         }
 
         override fun onSyncFailed(reason: String) {
             handler.post { finish("$reason. Files that arrived are kept, so you can sync again.", false) }
         }
+
+        override fun onAppRequest(request: Any?): Any? = events.onAppRequest(request)
 
         override fun onLog(line: String) = events.onLog(line)
     }

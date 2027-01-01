@@ -17,6 +17,8 @@ class Journal(private val folder: SealedFolder) {
 
     fun delete(id: String) = folder.delete(id)
 
+    fun holds(id: String) = folder.holds(id)
+
     /** Newest first. Works only after the person unlocked the phone or the app. */
     fun load(): List<Entry> {
         val entries = mutableListOf<Entry>()

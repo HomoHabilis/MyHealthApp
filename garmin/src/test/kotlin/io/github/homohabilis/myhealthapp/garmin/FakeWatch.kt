@@ -71,6 +71,11 @@ class FakeWatch(private val files: Map<WatchFile, ByteArray>, private val packet
                 answer(message.type) { u8(0).u32(content.size.toLong()) }
                 sendChunk()
             }
+            MessageType.PROTOBUF_RESPONSE -> {
+                val id = reader.u16()
+                val offset = reader.u32()
+                answer(message.type) { u16(id).u32(offset).u8(0).u8(0) }
+            }
             MessageType.RESPONSE -> when (reader.u16()) {
                 MessageType.DEVICE_INFORMATION -> if (reader.remaining > 1) send(MessageType.CONFIGURATION) { u8(2).u16(0xFFFF) }
                 MessageType.FILE_TRANSFER_DATA -> {
