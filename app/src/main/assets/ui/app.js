@@ -27,6 +27,8 @@ const App = (() => {
   const TABS = [['today', 'Today'], ['sleep', 'Sleep'], ['trends', 'Trends'], ['insights', 'Insights']];
 
   let real = null, problem = null, sample = null, tab = 'today', range = 30, nightDate = null;
+  /** The measurement that fills the page after a tap on a chart: {key, span, date, top}. */
+  let detail = null;
   const data = () => sample ?? real;
 
   // Words
@@ -51,12 +53,21 @@ const App = (() => {
     return holder.content.firstChild;
   }
 
-  /** A chart card. rows gives the same values as a table, for everyone who prefers numbers. */
-  function chartCard({ title, value, sub, chart, legend, rows, columns, note }) {
-    const card = element(`<section class="card"><div class="card-head"><div><h2>${title}</h2>${value ? `<p class="figure">${value}</p>` : ''}${sub ? `<p class="sub">${sub}</p>` : ''}</div>
+  /** A chart card. open runs after a short tap, so that sliding over the chart still shows values. rows gives the same values as a table, for everyone who prefers numbers. */
+  function chartCard({ title, value, sub, chart, legend, rows, columns, note, open }) {
+    const card = element(`<section class="card"><div class="card-head"><div><h2>${open ? `<button class="open">${title}${icon('next')}</button>` : title}</h2>${value ? `<p class="figure">${value}</p>` : ''}${sub ? `<p class="sub">${sub}</p>` : ''}</div>
       ${rows ? '<button class="link">Numbers</button>' : ''}</div><div class="body"></div>${legend || ''}${note ? `<p class="note">${note}</p>` : ''}</section>`);
     const body = card.querySelector('.body');
     body.append(chart);
+    if (open) {
+      let from = null;
+      card.addEventListener('pointerdown', event => { from = event; });
+      card.addEventListener('click', event => {
+        if (event.target.closest('.link, table')) return;
+        const tapped = !from || !event.detail || (Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) < 10 && event.timeStamp - from.timeStamp < 400);
+        if (tapped) open();
+      });
+    }
     if (rows) {
       let table = null;
       card.querySelector('.link').onclick = event => {
@@ -100,6 +111,30 @@ const App = (() => {
     }).filter(Boolean);
   }
 
+  const hourName = hour => `${String(hour % 24).padStart(2, '0')}:00`;
+
+  /** Heart rate, Body Battery or stress through one day. Null when there is nothing to show. */
+  function curveCard(d, key, date, open) {
+    const curve = d.curves[date], known = curve?.[key].filter(v => v != null) ?? [];
+    if (!known.length) return null;
+    const { title, unit = '', color, hint } = METRICS[key], resting = d.days.find(x => x.date === date)?.resting;
+    const look = key !== 'hr' ? { low: 0, high: 100, area: true } : resting ? { reference: { value: resting, label: `Resting ${resting}` } } : {};
+    return chartCard({
+      title, value: withUnit(`${Math.min(...known)}–${Math.max(...known)}`, unit), sub: hint, open, columns: ['Hour', 'Average'], rows: hourly(curve[key]),
+      chart: Charts.line({ series: [{ color, values: curve[key] }], labels: Array.from({ length: 288 }, (_, i) => slotTime(i)), x: DAY_TICKS, unit: unit && ` ${unit}`, bridge: 6, label: title, ...look }),
+    });
+  }
+
+  function stepsCard(d, date, open) {
+    const steps = d.curves[date]?.steps ?? [], placed = steps.reduce((a, b) => a + b, 0), total = d.days.find(x => x.date === date)?.steps ?? placed;
+    if (!placed) return null;
+    return chartCard({
+      title: open ? 'Steps by hour' : 'Steps', value: number(total), open, columns: ['Hour', 'Steps'], rows: steps.map((v, h) => [hourName(h), number(v)]).filter((_, h) => steps[h]),
+      chart: Charts.bars({ values: steps, labels: steps.map((_, h) => hourName(h)), x: [[0, '00'], [6, '06'], [12, '12'], [18, '18'], [23, '23']], color: 'green', label: 'Steps by hour' }),
+      note: total - placed > 100 ? `${number(total - placed)} earlier steps have no time, because another app collected those details first.` : '',
+    });
+  }
+
   function todayPage() {
     const d = data(), latest = d.days[0], parts = [];
     const log = element('<div class="log"></div>');
@@ -131,25 +166,8 @@ const App = (() => {
     parts.push(log);
     for (const item of Insights.today(d)) parts.push(element(`<section class="card"><h2>${escape(item.title)}</h2><p class="sub">${escape(item.text)}</p></section>`));
 
-    if (curve) {
-      const labels = Array.from({ length: 288 }, (_, i) => slotTime(i));
-      const extent = values => { const known = values.filter(v => v != null); return known.length ? [Math.min(...known), Math.max(...known)] : null; };
-      const day = (key, options) => {
-        const span = extent(curve[key]);
-        if (!span) return;
-        parts.push(chartCard({ ...options, value: `${span[0]}–${span[1]}${options.unit ? ` <small>${options.unit}</small>` : ''}`, columns: ['Hour', 'Average'], rows: hourly(curve[key]),
-          chart: Charts.line({ series: [{ color: options.color, values: curve[key] }], labels, x: DAY_TICKS, unit: options.unit ? ` ${options.unit}` : '', bridge: 6, label: options.title, ...options.chart }) }));
-      };
-      day('hr', { title: 'Heart rate', unit: 'bpm', color: 'red', chart: latest.resting ? { reference: { value: latest.resting, label: `Resting ${latest.resting}` } } : {} });
-      day('bb', { title: 'Body Battery', color: 'blue', chart: { low: 0, high: 100, area: true } });
-      day('stress', { title: 'Stress', color: 'orange', sub: 'Garmin counts under 26 as rest and over 75 as high.', chart: { low: 0, high: 100, area: true } });
-      const placed = curve.steps.reduce((a, b) => a + b, 0), missing = (latest.steps ?? 0) - placed;
-      if (placed) parts.push(chartCard({
-        title: 'Steps by hour', value: number(latest.steps ?? placed), columns: ['Hour', 'Steps'], rows: curve.steps.map((v, h) => [`${String(h).padStart(2, '0')}:00`, number(v)]).filter((_, h) => curve.steps[h]),
-        chart: Charts.bars({ values: curve.steps, labels: curve.steps.map((_, h) => `${String(h).padStart(2, '0')}:00`), x: [[0, '00'], [6, '06'], [12, '12'], [18, '18'], [23, '23']], color: 'green', label: 'Steps by hour' }),
-        note: missing > 100 ? `${number(missing)} earlier steps have no time, because another app collected those details first.` : '',
-      }));
-    }
+    const open = key => () => openDetail(key, 'day', latest.date);
+    parts.push(...[...['hr', 'bb', 'stress'].map(key => curveCard(d, key, latest.date, open(key))), stepsCard(d, latest.date, open('steps'))].filter(Boolean));
     const sports = d.activities.filter(a => Insights.localDate(a.start) === latest.date);
     if (sports.length) parts.push(heading('Activities'), activityCard(sports));
     if (recent.length) parts.push(heading('Logged in the last 24 hours'), entryRows(recent));
@@ -167,6 +185,17 @@ const App = (() => {
 
   // Sleep
 
+  function stagesCard(night, open) {
+    if (!night.stages.length) return null;
+    const list = [...Charts.STAGES].reverse().filter(([key]) => night[key]);
+    return chartCard({
+      title: 'Sleep stages', open, chart: Charts.hypnogram(night, clock), columns: ['Stage', 'Time', 'Share'],
+      rows: list.map(([key, name]) => [name, hours(night[key]), `${Math.round(night[key] / (night.asleep + (night.awake ?? 0)) * 100)}%`]),
+      legend: `<div class="split">${list.map(([key, , color]) => `<i style="flex:${night[key]};background:var(--${color})"></i>`).join('')}</div>
+        <div class="legend">${list.map(([key, name, color]) => `<span><i style="background:var(--${color})"></i>${name} <b>${hours(night[key])}</b></span>`).join('')}</div>`,
+    });
+  }
+
   function sleepPage() {
     const d = data(), parts = [];
     if (!d.nights.length) return [empty('sleep', 'Your first night will appear here', 'Wear the watch to bed, then sync in the morning. You will see your sleep stages, heart rate and any drinks from the evening before.', 'See an example', () => showSample(true))];
@@ -182,15 +211,8 @@ const App = (() => {
     parts.push(pager);
     parts.push(element(`<section class="card hero"><div class="ring">${Charts.ring(night.score, 'violet')}<div><b>${night.score ?? '–'}</b><span>sleep score</span></div></div>
       <div class="facts"><p><b>${hours(night.asleep)}</b>asleep</p><p><b>${clock(night.start)} – ${clock(night.end)}</b>in bed</p><p><b>${drinks ? `${number(drinks.grams)} g` : 'None'}</b>${drinks ? `alcohol, last at ${clock(drinks.last)}` : 'alcohol logged'}</p></div></section>`));
-    if (night.stages.length) {
-      const list = [...Charts.STAGES].reverse().filter(([key]) => night[key]);
-      parts.push(chartCard({
-        title: 'Sleep stages', chart: Charts.hypnogram(night, clock), columns: ['Stage', 'Time', 'Share'],
-        rows: list.map(([key, name]) => [name, hours(night[key]), `${Math.round(night[key] / (night.asleep + (night.awake ?? 0)) * 100)}%`]),
-        legend: `<div class="split">${list.map(([key, , color]) => `<i style="flex:${night[key]};background:var(--${color})"></i>`).join('')}</div>
-          <div class="legend">${list.map(([key, name, color]) => `<span><i style="background:var(--${color})"></i>${name} <b>${hours(night[key])}</b></span>`).join('')}</div>`,
-      }));
-    }
+    const stages = stagesCard(night, () => openDetail('sleep', 'day', night.date));
+    if (stages) parts.push(stages);
     const before = d.nights.slice(index + 1, index + 29);
     const usual = (key, unit) => {
       const known = before.map(n => n[key]).filter(v => v != null);
@@ -201,7 +223,7 @@ const App = (() => {
     if (d.nights.length > 1) {
       const recent = d.nights.slice(0, 14).reverse();
       parts.push(chartCard({
-        title: 'Last nights', value: `${hours(Insights.mean(recent.map(n => n.asleep)))} <small>on average</small>`, columns: ['Night', 'Asleep', 'Score', 'Alcohol'],
+        title: 'Last nights', open: () => openDetail('sleep', 'week', night.date), value: `${hours(Insights.mean(recent.map(n => n.asleep)))} <small>on average</small>`, columns: ['Night', 'Asleep', 'Score', 'Alcohol'],
         rows: [...recent].reverse().map(n => [short(n.date), hours(n.asleep), n.score, alcohol[n.date] ? `${number(alcohol[n.date].grams)} g` : '–']),
         chart: Charts.bars({ values: recent.map(n => n.asleep / 60), labels: recent.map(n => short(n.date)), format: v => hours(v * 60), color: 'violet', marked: recent.map(n => !!alcohol[n.date]),
           x: [[0, short(recent[0].date), 'start'], [recent.length - 1, short(recent.at(-1).date), 'end']], label: 'Hours asleep in the last nights' }),
@@ -219,50 +241,143 @@ const App = (() => {
     const chips = element(`<div class="chips">${[7, 30, 90].map(n => `<button class="chip" aria-pressed="${n === range}">${n} days</button>`).join('')}</div>`);
     [...chips.children].forEach((chip, i) => { chip.onclick = () => { range = [7, 30, 90][i]; render(true); }; });
     parts.push(chips);
-    const days = Object.fromEntries(d.days.map(x => [x.date, x])), nights = Object.fromEntries(d.nights.map(n => [n.date, n]));
     const x = [[0, short(dates[0]), 'start'], [range - 1, 'Today', 'end']], labels = dates.map(short);
-    const water = {}, grams = {}, pressure = {};
-    for (const e of d.entries) {
-      const date = Insights.localDate(e.time);
-      if (e.kind === 'water') water[date] = (water[date] ?? 0) + e.ml / 1000;
-      if (e.kind === 'pressure') (pressure[date] ??= []).push(e);
-    }
-    for (const [night, { grams: g }] of Object.entries(Insights.alcoholByNight(d.entries))) grams[Insights.shift(night, -1)] = g;
-    const add = (title, values, kind, color, unit, show = v => number(v), what = 'days') => {
-      const known = values.filter(v => v != null);
-      if (!known.length) return;
-      const average = Insights.mean(known);
-      const common = { labels, x, label: title };
+    for (const key of ['steps', 'sleep', 'score', 'resting', 'hrv', 'stress', 'pressure', 'alcohol', 'water']) {
+      const byDate = History.values(d, key), values = dates.map(date => byDate[date] ?? null), known = values.filter(v => v != null);
+      if (!known.length) continue;
+      const { title, unit = '', what = 'days' } = METRICS[key];
       parts.push(chartCard({
-        title, value: `${show(average)}${unit ? ` <small>${unit}</small>` : ''}`, sub: known.length > 1 ? `average of ${known.length} ${what}` : 'only one day so far', columns: ['Day', title],
-        rows: dates.map((date, i) => values[i] == null ? null : [short(date), show(values[i])]).filter(Boolean).reverse(),
-        chart: kind === 'bars' ? Charts.bars({ ...common, values, color, format: v => `${show(v)}${unit ? ` ${unit}` : ''}`, reference: known.length > 2 ? { value: average } : null })
-          : Charts.line({ ...common, series: [{ color, values }], unit: unit ? ` ${unit}` : '', dots: true, bridge: 3 }),
-      }));
-    };
-    const ofDay = key => dates.map(date => days[date]?.[key] ?? null), ofNight = key => dates.map(date => nights[date]?.[key] ?? null);
-    add('Steps', ofDay('steps'), 'bars', 'green', '');
-    add('Sleep', ofNight('asleep').map(v => v == null ? null : v / 60), 'bars', 'violet', '', v => hours(v * 60));
-    add('Sleep score', ofNight('score'), 'line', 'violet', '');
-    add('Resting heart rate', ofDay('resting'), 'line', 'red', 'bpm');
-    add('Overnight HRV', ofNight('hrv'), 'line', 'aqua', 'ms');
-    add('Stress', ofDay('stress'), 'line', 'orange', '');
-    const measured = dates.map(date => pressure[date]);
-    if (measured.some(Boolean)) {
-      const average = key => measured.map(list => list ? Math.round(Insights.mean(list.map(e => e[key]))) : null);
-      const sys = average('sys'), dia = average('dia'), known = v => v.filter(n => n != null);
-      parts.push(chartCard({
-        title: 'Blood pressure', value: `${number(Insights.mean(known(sys)))}/${number(Insights.mean(known(dia)))}`, sub: `average of ${known(sys).length} ${known(sys).length === 1 ? 'day' : 'days'}`, columns: ['Day', 'Upper', 'Lower'],
-        rows: dates.map((date, i) => sys[i] == null ? null : [short(date), sys[i], dia[i]]).filter(Boolean).reverse(),
-        chart: Charts.line({ series: [{ color: 'blue', values: sys }, { color: 'aqua', values: dia }], labels, x, dots: true, bridge: 10, label: 'Blood pressure' }),
-        legend: '<div class="legend"><span><i style="background:var(--blue)"></i>Upper (systolic)</span><span><i style="background:var(--aqua)"></i>Lower (diastolic)</span></div>',
+        ...drawing(key, dates, values, x, labels), title, value: withUnit(averageOf(key, known), unit),
+        sub: known.length > 1 ? `average of ${known.length} ${what}` : `only one ${what === 'nights' ? 'night' : 'day'} so far`, open: () => openDetail(key, range === 7 ? 'week' : 'month', end),
       }));
     }
-    add('Alcohol', Object.keys(grams).length ? dates.map(date => grams[date] ?? null) : [], 'bars', 'orange', 'g', undefined, 'days with drinks');
-    add('Water', dates.map(date => water[date] ?? null), 'bars', 'blue', 'L', v => number(v, 1));
     const from = dates[0], sports = d.activities.filter(a => Insights.localDate(a.start) >= from);
     if (sports.length) parts.push(heading('Activities'), activityCard(sports.slice(0, 20)));
     if (parts.length === 1) parts.push(empty('trends', 'Trends build up day by day', 'Sync your watch or log something, and it appears here.', 'See an example', () => showSample(true)));
+    return parts;
+  }
+
+  // One measurement, by day, week or month
+
+  const METRICS = {
+    hr: { title: 'Heart rate', unit: 'bpm', color: 'red', kind: 'ranges' },
+    bb: { title: 'Body Battery', color: 'blue', kind: 'ranges' },
+    stress: { title: 'Stress', color: 'orange', kind: 'line', hint: 'Garmin counts under 26 as rest and over 75 as high.' },
+    steps: { title: 'Steps', color: 'green', kind: 'bars' },
+    sleep: { title: 'Sleep', color: 'violet', kind: 'bars', show: v => hours(v * 60), what: 'nights' },
+    score: { title: 'Sleep score', color: 'violet', kind: 'line', what: 'nights', noDay: true },
+    resting: { title: 'Resting heart rate', unit: 'bpm', color: 'red', kind: 'line', noDay: true },
+    hrv: { title: 'Overnight HRV', unit: 'ms', color: 'aqua', kind: 'line', what: 'nights', noDay: true },
+    pressure: { title: 'Blood pressure', kind: 'pressure' },
+    alcohol: { title: 'Alcohol', unit: 'g', color: 'orange', kind: 'bars', what: 'days with drinks' },
+    water: { title: 'Water', unit: 'L', color: 'blue', kind: 'bars', show: v => number(v, 1) },
+  };
+  const showOf = key => METRICS[key].show ?? (v => number(v));
+  const withUnit = (text, unit) => `${text}${unit ? ` <small>${unit}</small>` : ''}`;
+  function averageOf(key, known) {
+    const average = pick => Insights.mean(known.map(pick)), { kind } = METRICS[key];
+    return kind === 'pressure' ? `${number(average(v => v.sys))}/${number(average(v => v.dia))}` : showOf(key)(average(v => kind === 'ranges' ? v.mean : v));
+  }
+
+  /** The chart, table and legend for one value per date. */
+  function drawing(key, dates, values, x, labels) {
+    const { title, unit = '', color, kind } = METRICS[key], show = showOf(key), known = values.filter(v => v != null), after = unit && ` ${unit}`;
+    const common = { labels, x, label: title }, rows = cells => dates.map((date, i) => values[i] == null ? null : [short(date), ...cells(values[i])]).filter(Boolean).reverse();
+    if (kind === 'pressure') return {
+      columns: ['Day', 'Upper', 'Lower'], rows: rows(v => [v.sys, v.dia]),
+      chart: Charts.line({ ...common, series: [{ color: 'blue', values: values.map(v => v?.sys) }, { color: 'aqua', values: values.map(v => v?.dia) }], dots: true, bridge: 10 }),
+      legend: '<div class="legend"><span><i style="background:var(--blue)"></i>Upper (systolic)</span><span><i style="background:var(--aqua)"></i>Lower (diastolic)</span></div>',
+    };
+    if (kind === 'ranges') return {
+      columns: ['Day', 'Lowest', 'Average', 'Highest'], rows: rows(v => [v.low, number(v.mean), v.high]), chart: Charts.ranges({ ...common, values, color, unit: after }),
+      note: 'Each bar goes from the lowest to the highest value of the day. The gap marks the average.',
+    };
+    return {
+      columns: ['Day', title], rows: rows(v => [show(v)]),
+      chart: kind === 'bars' ? Charts.bars({ ...common, values, color, format: v => show(v) + after, reference: known.length > 2 ? { value: Insights.mean(known) } : null })
+        : Charts.line({ ...common, series: [{ color, values }], unit: after, dots: true, bridge: 3 }),
+    };
+  }
+
+  function openDetail(key, span, date) {
+    detail = { key, span, date, top: $('page').scrollTop };
+    render();
+  }
+  function closeDetail() {
+    const { top } = detail;
+    detail = null;
+    render();
+    $('page').scrollTop = top;
+  }
+
+  /** What one day looks like inside, as a list of cards. */
+  function dayCards(d, key, date) {
+    if (key === 'steps') return [stepsCard(d, date)];
+    if (key === 'sleep') {
+      const night = d.nights.find(n => n.date === date);
+      return night ? [element(`<div class="tiles"><div class="tile"><p>Asleep</p><p class="figure">${hours(night.asleep)}</p></div><div class="tile"><p>In bed</p><p class="figure">${clock(night.start)}–${clock(night.end)}</p></div></div>`), stagesCard(night)] : [];
+    }
+    if (!['water', 'alcohol', 'pressure'].includes(key)) return [curveCard(d, key, date)];
+    // An evening with drinks runs from noon to noon.
+    const first = key === 'alcohol' ? 12 : 0, own = e => key === 'alcohol' ? Insights.shift(Insights.nightOf(e.time), -1) : Insights.localDate(e.time);
+    const entries = d.entries.filter(e => e.kind === key && own(e) === date);
+    if (!entries.length) return [];
+    if (key === 'pressure') return [entryRows(entries)];
+    const { title, unit, color } = METRICS[key], values = Array(24).fill(0), labels = values.map((_, i) => hourName(i + first));
+    for (const e of entries) values[(new Date(e.time).getHours() + 24 - first) % 24] += key === 'water' ? e.ml / 1000 : e.grams;
+    const show = v => number(v, key === 'water' ? 2 : 0);
+    return [chartCard({
+      title, value: withUnit(show(values.reduce((a, b) => a + b)), unit), columns: ['Hour', title], rows: labels.map((name, i) => [name, show(values[i])]).filter((_, i) => values[i]),
+      chart: Charts.bars({ values, labels, color, format: v => `${show(v)} ${unit}`, x: [0, 6, 12, 18, 23].map(i => [i, labels[i].slice(0, 2)]), label: `${title} by hour` }),
+    }), entryRows(entries)];
+  }
+
+  function periodName(span, { start, end }) {
+    const now = today();
+    if (span === 'day') return [now, Insights.shift(now, -1)].includes(start) ? nameOfDay(start) : day(start, { weekday: 'short', day: 'numeric', month: 'short', year: start.slice(0, 4) === now.slice(0, 4) ? undefined : 'numeric' });
+    if (span === 'month') return day(start, { month: 'long', year: 'numeric' });
+    return start <= now && now <= end ? 'This week' : `${short(start)} – ${short(end)}`;
+  }
+
+  function detailPage() {
+    const d = data(), { key, span, date } = detail, metric = METRICS[key], parts = [], now = today();
+    const spans = [['day', 'Day'], ['week', 'Week'], ['month', 'Month']].filter(([id]) => id !== 'day' || !metric.noDay);
+    const chips = element(`<div class="chips">${spans.map(([id, name]) => `<button class="chip" aria-pressed="${id === span}">${name}</button>`).join('')}</div>`);
+    [...chips.children].forEach((chip, i) => { chip.onclick = () => { detail.span = spans[i][0]; render(); }; });
+
+    const byDate = History.values(d, key), first = Object.keys(byDate).sort()[0] ?? now, shown = History.period(span, date);
+    const pager = element(`<div class="pager"><button class="round" aria-label="Earlier">${icon('back')}</button><b>${periodName(span, shown)}</b><button class="round" aria-label="Later">${icon('next')}</button></div>`);
+    const [earlier, , later] = pager.children;
+    earlier.disabled = shown.start <= first;
+    later.disabled = shown.end >= now;
+    earlier.onclick = () => { detail.date = History.step(span, date, -1, now); render(true); };
+    later.onclick = () => { detail.date = History.step(span, date, 1, now); render(true); };
+    parts.push(chips, pager);
+
+    const nothing = () => element(`<section class="card empty"><h2>Nothing recorded</h2><p>There is no data for this ${span}.</p></section>`);
+    if (span === 'day') {
+      const cards = dayCards(d, key, date).filter(Boolean);
+      const total = key === 'steps' && !cards.length ? byDate[date] : null;
+      if (total != null) cards.push(element(`<section class="card"><h2>Steps</h2><p class="figure">${number(total)}</p><p class="note">The hours are not known for this day.</p></section>`));
+      return [...parts, ...(cards.length ? cards : [nothing()])];
+    }
+
+    const valuesIn = dates => dates.map(each => byDate[each] ?? null), values = valuesIn(shown.dates), known = values.filter(v => v != null);
+    if (!known.length) return [...parts, nothing()];
+    const x = shown.dates.map((each, i) => [i, span === 'week' ? day(each, { weekday: 'short' }) : String(i + 1)]).filter(([i]) => span === 'week' || i % 7 === 0);
+    const labels = shown.dates.map(each => day(each, { weekday: 'short', day: 'numeric', month: 'short' }));
+    const what = metric.what ?? 'days';
+    parts.push(chartCard({ ...drawing(key, shown.dates, values, x, labels), title: 'Average', value: withUnit(averageOf(key, known), metric.unit), sub: known.length > 1 ? `of ${known.length} ${what}` : `only one ${what === 'nights' ? 'night' : 'day'} with data` }));
+
+    const before = valuesIn(History.period(span, Insights.shift(shown.start, -1)).dates).filter(v => v != null);
+    const tiles = [];
+    if (metric.kind !== 'pressure') {
+      const extreme = (sign, pick) => shown.dates.filter(each => byDate[each] != null).reduce((a, b) => sign * pick(byDate[b]) > sign * pick(byDate[a]) ? b : a);
+      const high = v => v.high ?? v, low = v => v.low ?? v, top = extreme(1, high), bottom = extreme(-1, low);
+      tiles.push(['Highest', showOf(key)(high(byDate[top])), short(top)], ['Lowest', showOf(key)(low(byDate[bottom])), short(bottom)]);
+    }
+    if (before.length) tiles.push([`Previous ${span}, average`, averageOf(key, before), `${before.length} of ${History.period(span, Insights.shift(shown.start, -1)).dates.length} ${what === 'nights' ? 'nights' : 'days'}`]);
+    if (tiles.length) parts.push(element(`<div class="tiles">${tiles.map(([name, value, sub]) => `<div class="tile"><p>${name}</p><p class="figure">${withUnit(value, metric.unit)}</p><p>${sub}</p></div>`).join('')}</div>`));
     return parts;
   }
 
@@ -373,20 +488,21 @@ const App = (() => {
 
   function showSample(on) {
     sample = on ? sampleData() : null;
-    nightDate = null;
+    nightDate = detail = null;
     render();
   }
 
   function render(keepScroll) {
     const page = $('page'), top = page.scrollTop;
-    $('title').textContent = tab === 'today' && data()?.days[0] ? nameOfDay(data().days[0].date) : TABS.find(t => t[0] === tab)[1];
+    $('back').hidden = !detail;
+    $('title').textContent = detail ? METRICS[detail.key].title : tab === 'today' && data()?.days[0] ? nameOfDay(data().days[0].date) : TABS.find(t => t[0] === tab)[1];
     [...$('tabs').children].forEach((button, i) => { if (TABS[i][0] === tab) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
     if (!data()) {
       page.replaceChildren(...(problem === 'locked' ? [empty('lock', 'Your health data is locked', 'Use your fingerprint, face or PIN to open it.', 'Unlock', () => phone('retry'))]
         : problem ? [empty('lock', 'Could not read your data', 'Nothing was deleted. Try again, and if it keeps failing, share the technical log from the menu above.', 'Try again', () => phone('retry'))] : []));
       return;
     }
-    const parts = { today: todayPage, sleep: sleepPage, trends: trendsPage, insights: insightsPage }[tab]();
+    const parts = detail ? detailPage() : { today: todayPage, sleep: sleepPage, trends: trendsPage, insights: insightsPage }[tab]();
     if (sample) {
       const banner = element('<div class="banner"><span><b>Sample data.</b> These are invented numbers, not yours.</span><button class="link">Show mine</button></div>');
       banner.lastChild.onclick = () => showSample(false);
@@ -400,12 +516,14 @@ const App = (() => {
   function start() {
     $('sync').innerHTML = icon('sync');
     $('more').innerHTML = icon('more');
+    $('back').innerHTML = icon('back');
+    $('back').onclick = closeDetail;
     $('sync').onclick = () => phone('sync');
     $('more').onclick = moreSheet;
     $('shade').onclick = closeSheet;
     for (const [id, name] of TABS) {
       const button = element(`<button><span>${icon(id)}</span>${name}</button>`);
-      button.onclick = () => { tab = id; render(); };
+      button.onclick = () => { tab = id; detail = null; render(); };
       $('tabs').append(button);
     }
     render();
@@ -423,9 +541,10 @@ const App = (() => {
     /** Returns true when the back gesture was used up here. */
     back() {
       if (!$('sheet').hidden) { closeSheet(); return true; }
+      if (detail) { closeDetail(); return true; }
       if (tab !== 'today') { tab = 'today'; render(); return true; }
       return false;
     },
-    showSample, show(name) { tab = name; render(); },
+    showSample, show(name) { tab = name; detail = null; render(); },
   };
 })();

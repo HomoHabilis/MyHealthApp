@@ -45,6 +45,8 @@ main > * { flex: none; }
 .card-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
 .card-head > div { flex: 1; min-width: 0; }
 h2 { font-size: 15px; font-weight: 600; }
+.open { display: inline-flex; align-items: center; gap: 2px; font-weight: 600; }
+.open svg.icon { width: 16px; height: 16px; color: var(--ink-2); }
 h3 { font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 10px 4px 0; }
 .sub { color: var(--ink-2); font-size: 13px; }
 .figure { font-size: 24px; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; }
@@ -69,6 +71,7 @@ h3 { font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 10px 4px 0
 
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .tile { background: var(--card); border-radius: 20px; padding: 13px 15px; box-shadow: var(--shadow); }
+.tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .tile p { color: var(--ink-2); font-size: 13px; }
 .tile .figure { color: var(--ink); font-size: 24px; }
 

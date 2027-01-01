@@ -99,6 +99,23 @@ const Charts = (() => {
     return mount(height, body, label, points);
   }
 
+  /** One bar per day from its lowest to its highest value, with a tick at the average. values: [{low, high, mean}|null] */
+  function ranges({ values, labels, x, unit = '', color, height = 150, label }) {
+    const plotHeight = height - 32, known = values.filter(Boolean);
+    const marks = ticks(Math.min(...known.map(v => v.low)), Math.max(...known.map(v => v.high)));
+    const from = marks[0], to = marks[marks.length - 1], step = (WIDTH - RIGHT - LEFT) / values.length, width = Math.min(16, Math.max(3, step - 3));
+    const sx = i => LEFT + step * (i + 0.5), sy = v => 8 + (1 - (v - from) / (to - from)) * plotHeight;
+    let body = frame(height, marks, sy, x.map(([i, text, anchor]) => [sx(i), text, anchor]), plotHeight);
+    values.forEach((v, i) => {
+      if (!v) return;
+      const size = Math.max(width, sy(v.low) - sy(v.high)), middle = (sy(v.low) + sy(v.high)) / 2;
+      body += `<rect x="${sx(i) - width / 2}" y="${middle - size / 2}" width="${width}" height="${size}" rx="${width / 2}" fill="var(--${color})"/>
+        <line x1="${sx(i) - width / 2}" x2="${sx(i) + width / 2}" y1="${sy(v.mean)}" y2="${sy(v.mean)}" stroke="var(--card)" stroke-width="2"/>`;
+    });
+    const points = values.map((v, i) => ({ x: sx(i), label: labels[i], value: v ? `${v.low}–${v.high}${unit}` : 'no data' }));
+    return mount(height, body, label, points);
+  }
+
   const STAGES = [['awake', 'Awake', 'orange'], ['rem', 'REM', 'violet'], ['light', 'Light', 'aqua'], ['deep', 'Deep', 'blue']];
 
   function hypnogram(night, clock) {
@@ -140,5 +157,5 @@ const Charts = (() => {
       ${share ? `<circle cx="64" cy="64" r="${r}" fill="none" stroke="var(--${color})" stroke-width="11" stroke-linecap="round" stroke-dasharray="${share * around} ${around}" transform="rotate(-90 64 64)"/>` : ''}</svg>`;
   }
 
-  return { line, bars, hypnogram, strip, ring, number, escape, STAGES };
+  return { line, bars, ranges, hypnogram, strip, ring, number, escape, STAGES };
 })();

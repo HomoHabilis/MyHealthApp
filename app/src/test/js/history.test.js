@@ -1,0 +1,36 @@
+/* MyHealthApp. Licensed under the GNU Affero General Public License v3 or later, see LICENSE. */
+'use strict';
+process.env.TZ = 'Europe/Madrid';
+const test = require('node:test');
+const assert = require('node:assert');
+globalThis.Insights = require('../../main/assets/ui/insights.js');
+const History = require('../../main/assets/ui/history.js');
+
+test('weeks start on Monday and cross the new year', () => {
+  const week = History.period('week', '2027-01-01');
+  assert.deepEqual([week.start, week.end, week.dates.length], ['2026-12-28', '2027-01-03', 7]);
+  assert.equal(History.period('week', '2027-01-03').start, '2026-12-28');
+});
+
+test('months have the right length', () => {
+  assert.equal(History.period('month', '2028-02-10').dates.length, 29);
+  assert.equal(History.period('month', '2026-12-31').end, '2026-12-31');
+});
+
+test('moving never goes past today', () => {
+  assert.equal(History.step('month', '2027-01-01', -1, '2027-01-01'), '2026-12-31');
+  assert.equal(History.step('month', '2026-12-31', 1, '2027-01-01'), '2027-01-01');
+  assert.equal(History.step('week', '2026-12-20', 1, '2027-01-01'), '2026-12-27');
+  assert.equal(History.step('day', '2026-12-31', 1, '2027-01-01'), '2027-01-01');
+});
+
+test('a drink after midnight counts for the evening before', () => {
+  const entries = [{ kind: 'alcohol', time: Date.parse('2027-01-01T00:30:00Z'), grams: 12 }, { kind: 'water', time: Date.parse('2027-01-01T00:30:00Z'), ml: 250 }];
+  assert.deepEqual(History.values({ entries }, 'alcohol'), { '2026-12-31': 12 });
+  assert.deepEqual(History.values({ entries }, 'water'), { '2027-01-01': 0.25 });
+});
+
+test('days without heart rate are left out', () => {
+  const curves = { a: { hr: [null, 60, 90] }, b: { hr: [null] } };
+  assert.deepEqual(History.values({ curves }, 'hr'), { a: { low: 60, high: 90, mean: 75 } });
+});

@@ -11,7 +11,7 @@ import org.json.JSONObject
 /** Translates between the app and its screens in assets/ui. Values the watch did not record are left out. */
 object HealthJson {
     /** Drawing a day needs many points, so only the latest days carry them. */
-    private const val CURVES = 14
+    private const val CURVES = 400
 
     fun write(data: HealthData, entries: List<Entry>): JSONObject = JSONObject()
         .put("nights", JSONArray(data.nights.map { night ->
