@@ -87,7 +87,7 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
     }
 
     fun start(target: BluetoothDevice) = handler.post {
-        if (resting && target.address == device?.address) {
+        if (resting && target.address == device?.address && session?.isReady == true) {
             resting = false
             restartTimeout()
             events.onStatus("Looking for new data")

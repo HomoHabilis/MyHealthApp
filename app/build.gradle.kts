@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.homohabilis.myhealthapp"
         minSdk = 34
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.10"
+        versionCode = 11
+        versionName = "0.11"
     }
 
     // The build workflow sets this, so that every build is signed with the same key and installs as an update.

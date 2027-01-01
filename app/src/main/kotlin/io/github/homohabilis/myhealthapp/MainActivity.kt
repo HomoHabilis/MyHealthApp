@@ -40,9 +40,12 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 import io.github.homohabilis.myhealthapp.garmin.HealthData
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -53,6 +56,7 @@ class MainActivity : Activity(), WatchSync.Events {
     private lateinit var vault: Vault
     private lateinit var store: HealthStore
     private lateinit var journal: Journal
+    private lateinit var desk: WatchDesk
     private lateinit var sync: WatchSync
     private lateinit var page: WebView
     private val reader = Executors.newSingleThreadExecutor()
@@ -62,6 +66,7 @@ class MainActivity : Activity(), WatchSync.Events {
     @Volatile
     private var shown: HealthData? = null
     private val log = ArrayDeque<String>()
+    @Volatile
     private var visible = false
     private var pageReady = false
     private var unlocking = false
@@ -75,6 +80,7 @@ class MainActivity : Activity(), WatchSync.Events {
         vault = Vault(applicationContext)
         store = HealthStore(SealedFolder(File(filesDir, "watch"), vault, ::onLog), SealedFolder(File(filesDir, "history"), vault, ::onLog))
         journal = Journal(SealedFolder(File(filesDir, "journal"), vault, ::onLog))
+        desk = WatchDesk(journalForWatch, ::onLog)
         sync = WatchSync(applicationContext, store, this)
         setRecentsScreenshotEnabled(false) // keeps health data out of the recent apps screen
         setContentView(buildScreen())
@@ -84,12 +90,15 @@ class MainActivity : Activity(), WatchSync.Events {
     override fun onStart() {
         super.onStart()
         visible = true
+        sync.keepLink(true)
         showStoredData()
     }
 
     override fun onStop() {
         super.onStop()
         visible = false
+        sync.keepLink(false)
+        desk.tips = null
         if (!unlocking) unlockDeclined = false // asks again the next time the app opens
         run("App.clear()")
         shown = null
@@ -181,6 +190,12 @@ class MainActivity : Activity(), WatchSync.Events {
         fun changeTime(id: String, clock: String) = changeJournal {
             val entry = journal.load().first { it.id == id }
             journal.save(entry.at(LocalTime.parse(clock), Instant.now(), ZoneId.systemDefault()))
+        }
+
+        /** The insights that the watch app shows, as the page found them. */
+        @JavascriptInterface
+        fun setWatchTips(json: String) {
+            if (visible) desk.tips = WatchDesk.plain(JSONArray(json)) as List<*>
         }
 
         @JavascriptInterface
@@ -342,6 +357,27 @@ class MainActivity : Activity(), WatchSync.Events {
         }
     }
 
+    private val journalForWatch = object : WatchDesk.Store {
+        override fun save(entry: Entry) = journal.save(entry)
+        override fun holds(id: String) = journal.holds(id)
+        override fun delete(id: String) = journal.delete(id)
+        override fun load() = try {
+            journal.load()
+        } catch (e: UserNotAuthenticatedException) {
+            null
+        }
+    }
+
+    /** Runs where the journal is also read and changed, so that the two never get in each other's way. */
+    override fun onAppRequest(request: Any?): Any? = try {
+        reader.submit(Callable {
+            desk.answer(request, Instant.now(), ZoneId.systemDefault()).also { if (desk.changes > 0) runOnUiThread(::showStoredData) }
+        }).get(WATCH_PATIENCE, TimeUnit.SECONDS)
+    } catch (e: Exception) { // also when the app is just closing: the watch keeps its entries and asks again
+        onLog("Answering the watch app failed: ${(e.cause ?: e).javaClass.simpleName}")
+        null
+    }
+
     private fun shareLog() {
         val text = synchronized(log) { log.joinToString("\n") }
         startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
@@ -414,6 +450,7 @@ class MainActivity : Activity(), WatchSync.Events {
         const val REQUEST_EXPORT = 3
         const val GARMIN_ACCOUNT = "https://www.garmin.com/account/datamanagement/"
         const val WATCH_ADDRESS = "watch-address"
+        const val WATCH_PATIENCE = 20L
         const val MAX_LOG_LINES = 1000
         const val LIGHT_BARS =
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS

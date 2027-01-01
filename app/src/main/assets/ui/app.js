@@ -550,7 +550,7 @@ const App = (() => {
   start();
 
   return {
-    setData(value) { real = value; problem = null; render(true); },
+    setData(value) { real = value; problem = null; render(true); phone('setWatchTips', JSON.stringify(WatchTips.from(value))); },
     /** 'locked' or 'error': says why there is no data. */
     setProblem(kind) { real = null; problem = kind; render(); },
     setStatus(text, busy) { $('status').textContent = text; $('sync').disabled = busy; $('sync').classList.toggle('busy', busy); },

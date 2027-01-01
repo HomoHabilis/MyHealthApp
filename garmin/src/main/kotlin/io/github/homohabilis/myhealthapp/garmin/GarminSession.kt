@@ -55,6 +55,7 @@ class GarminSession(
         private set
 
     val isSyncing get() = sync != null
+    val isReady get() = ready
 
     private class Download(val file: WatchFile?) {
         var content: ByteArray? = null
