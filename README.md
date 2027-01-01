@@ -26,9 +26,19 @@ If Android refuses a later version because its signature differs, uninstall the 
 
 The app never deletes or archives anything on the watch, so Garmin Connect can still collect the same data later.
 
+## Watch app
+
+`watch/` holds an app for the Forerunner 255 in Garmin's Monkey C. It logs water, drinks and blood pressure with the buttons, also without the phone nearby, and shows charts of them and the insights from the phone.
+
+- **Exchange with the phone:** after a sync, MyHealthApp stays connected while it is on the screen. The watch app's web requests travel over that Bluetooth link, and MyHealthApp answers them itself. Their address ends in `.invalid`, which exists nowhere, so nothing reaches the internet if another app holds the link.
+- **Privacy:** the watch keeps its entries, totals for four weeks, twelve blood pressure readings and the insights. This copy is not encrypted, because the watch offers no key that only its owner can use.
+- **Status:** tested in Garmin's simulator, not yet on a real watch.
+
 ## Build
 
 `gradle :garmin:test` runs the protocol tests and needs only a JDK (17). `gradle :app:assembleDebug` also needs the Android SDK.
+
+The **Watch app** workflow builds `watch/` with Garmin's Connect IQ SDK, runs its tests in the simulator and takes pictures of every screen, filled with invented numbers.
 
 ## Licence
 

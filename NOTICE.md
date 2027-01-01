@@ -6,4 +6,6 @@ The `garmin` module is a Kotlin adaptation of the Garmin support in
 contributors, among them José Rebelo and Petr Kadlec, and is licensed under the
 GNU Affero General Public License, version 3 or later. MyHealthApp uses the same licence.
 
+The exchange with the watch app follows the protocol documentation at https://gadgetbridge.org.
+
 This project is not made, endorsed or supported by Garmin.
