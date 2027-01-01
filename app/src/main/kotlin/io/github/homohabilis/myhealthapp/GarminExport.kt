@@ -93,7 +93,7 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
         val records = FitFile.parse(content, MESSAGES)
         val type = FileType.of(records) ?: return
         reader.add(type, records)
-        if (type != FileType.METRICS) used++
+        used++
     }
 
     private fun summaryReader(name: String): ((JSONObject) -> Unit)? = when {

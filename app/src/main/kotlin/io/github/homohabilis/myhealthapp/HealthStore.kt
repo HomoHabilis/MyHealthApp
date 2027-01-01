@@ -23,7 +23,7 @@ class HealthStore(private val folder: SealedFolder, private val history: SealedF
         val reader = HealthReader(ZoneId.systemDefault())
         folder.readAll { name, content ->
             val type = FileType.entries.firstOrNull { name.startsWith("${it.name}_") }
-            if (type != null && type != FileType.METRICS) reader.add(type, FitFile.parse(content)) // metrics are not used yet
+            if (type != null) reader.add(type, FitFile.parse(content))
         }
         return loadHistory()?.let { reader.read().filledFrom(it) } ?: reader.read()
     }

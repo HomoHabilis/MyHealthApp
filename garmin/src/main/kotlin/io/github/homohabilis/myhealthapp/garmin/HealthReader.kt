@@ -29,6 +29,10 @@ data class Night(
     val hrv: Int?,
     /** In order of time, and empty when the watch gave no stages. */
     val stages: List<StageSpan> = emptyList(),
+    /** Average breaths per minute while asleep. */
+    val breathing: Double? = null,
+    /** Average blood oxygen while asleep, in percent. */
+    val oxygen: Int? = null,
 ) {
     /** Time asleep, or time in bed when the watch gave no stages. */
     val asleep: Duration get() = Duration.between(start, end).minus(awake ?: Duration.ZERO)
@@ -41,6 +45,8 @@ data class Night(
             averageHeartRate = averageHeartRate ?: other.averageHeartRate,
             lowestHeartRate = lowestHeartRate ?: other.lowestHeartRate,
             hrv = hrv ?: other.hrv,
+            breathing = breathing ?: other.breathing,
+            oxygen = oxygen ?: other.oxygen,
         )
     }
 }
@@ -52,6 +58,12 @@ data class Day(
     val averageStress: Int?,
     val bodyBatteryHigh: Int?,
     val bodyBatteryLow: Int?,
+    /** Running or general VO2 max, in ml/kg/min. */
+    val vo2max: Double? = null,
+    /** Garmin's training readiness, from 0 to 100. Only some models work it out. */
+    val readiness: Int? = null,
+    /** Garmin's acute training load. */
+    val load: Int? = null,
 ) {
     /** Takes missing values from another record of the same day. Steps only ever grow, so the larger count is the later one. */
     fun filledFrom(other: Day) = Day(
@@ -61,6 +73,9 @@ data class Day(
         averageStress = averageStress ?: other.averageStress,
         bodyBatteryHigh = listOfNotNull(bodyBatteryHigh, other.bodyBatteryHigh).maxOrNull(),
         bodyBatteryLow = listOfNotNull(bodyBatteryLow, other.bodyBatteryLow).minOrNull(),
+        vo2max = vo2max ?: other.vo2max,
+        readiness = readiness ?: other.readiness,
+        load = load ?: other.load,
     )
 }
 
@@ -134,6 +149,18 @@ data class HealthData(
 class HealthReader(private val zone: ZoneId) {
     /** One sleep, as its stages or, from Garmin's summaries, as the seconds spent in each stage. */
     private class Sleep(val start: Long, val end: Long, val stages: List<Pair<Long, Int>>, val score: Int?, val totals: Map<Int, Long>? = null)
+    /** The last value of each day, whatever order the files come in. */
+    private inner class Latest<T : Any> {
+        private val byDate = mutableMapOf<LocalDate, Pair<Long, T>>()
+        val dates get() = byDate.keys
+        fun add(time: Long, value: T) {
+            val date = dateOf(time)
+            val known = byDate[date]
+            if (known == null || time >= known.first) byDate[date] = time to value
+        }
+        operator fun get(date: LocalDate) = byDate[date]?.second
+    }
+
     private data class Steps(val time: Long, val activity: Int, val total: Long)
 
     private val sleeps = mutableListOf<Sleep>()
@@ -142,6 +169,11 @@ class HealthReader(private val zone: ZoneId) {
     private val restingByDate = mutableMapOf<LocalDate, Int>()
     private val stress = Samples()
     private val bodyBattery = Samples()
+    private val breaths = Samples()
+    private val oxygen = Samples()
+    private val vo2maxes = Latest<Double>()
+    private val readiness = Latest<Int>()
+    private val loads = Latest<Int>()
     private val steps = mutableListOf<Steps>()
     private val activities = sortedMapOf<Instant, Activity>()
     private val summaries = mutableMapOf<LocalDate, Day>()
@@ -151,7 +183,7 @@ class HealthReader(private val zone: ZoneId) {
         FileType.MONITOR -> addMonitoring(records)
         FileType.HRV_STATUS -> addHrv(records)
         FileType.ACTIVITY -> addActivity(records)
-        FileType.METRICS -> Unit // kept for later use
+        FileType.METRICS -> addMetrics(records)
     }
 
     /** A day as Garmin Connect summed it up. Fills what the files from the watch do not say. */
@@ -187,7 +219,8 @@ class HealthReader(private val zone: ZoneId) {
         val stresses = byDay(stress)
         val batteries = byDay(bodyBattery)
         val stepsByDate = stepsByDate()
-        val dates = hearts.keys + stresses.keys + batteries.keys + stepsByDate.keys + restingByDate.keys + summaries.keys
+        val dates = hearts.keys + stresses.keys + batteries.keys + stepsByDate.keys + restingByDate.keys + summaries.keys +
+            vo2maxes.dates + readiness.dates + loads.dates
         val days = dates.map { date ->
             val day = Day(
                 date = date,
@@ -196,6 +229,9 @@ class HealthReader(private val zone: ZoneId) {
                 averageStress = stresses[date]?.average,
                 bodyBatteryHigh = batteries[date]?.high,
                 bodyBatteryLow = batteries[date]?.low,
+                vo2max = vo2maxes[date],
+                readiness = readiness[date],
+                load = loads[date],
             )
             summaries[date]?.let(day::filledFrom) ?: day
         }
@@ -328,7 +364,19 @@ class HealthReader(private val zone: ZoneId) {
             lowestHeartRate = lowest.takeIf { count > 0 },
             hrv = hrvByDate[date],
             stages = spans,
+            breathing = breaths.average(sleep)?.let { Math.round(it * 10) / 10.0 },
+            oxygen = oxygen.average(sleep)?.let { Math.round(it).toInt() },
         )
+    }
+
+    private fun Samples.average(sleep: Sleep): Double? {
+        var sum = 0L
+        var count = 0
+        forEach(sleep.start, sleep.end) { _, value ->
+            sum += value
+            count++
+        }
+        return if (count == 0) null else sum.toDouble() / count
     }
 
     private fun addMonitoring(records: List<FitRecord>) {
@@ -353,10 +401,27 @@ class HealthReader(private val zone: ZoneId) {
                 RESTING_HEART_RATE -> record.timestamp?.let { time ->
                     (record.int(1) ?: record.int(0))?.takeIf { it > 0 }?.let { restingByDate[dateOf(time)] = it }
                 }
+                RESPIRATION -> record.timestamp?.let { time ->
+                    record.scaled(0, 100.0)?.takeIf { it >= 1 && it < 100 }?.let { breaths.add(time, Math.round(it).toInt()) }
+                }
+                OXYGEN -> record.timestamp?.let { time -> record.int(0)?.takeIf { it in 1..100 }?.let { oxygen.add(time, it) } }
                 STRESS -> (record.long(1) ?: record.timestamp)?.let { time ->
                     record.int(0)?.takeIf { it >= 0 }?.let { stress.add(time, it) }
                     record.int(3)?.takeIf { it in 0..100 }?.let { bodyBattery.add(time, it) }
                 }
+            }
+        }
+    }
+
+    private fun addMetrics(records: List<FitRecord>) {
+        for (record in records) {
+            when (record.message) {
+                MAX_MET -> (record.long(0) ?: record.timestamp)?.let { time ->
+                    // Cycling has a value of its own, which would make the trend jump.
+                    if (record.int(8) != CYCLING) record.scaled(2, 10.0)?.takeIf { it > 0 }?.let { vo2maxes.add(time, it) }
+                }
+                TRAINING_READINESS -> record.timestamp?.let { time -> record.int(0)?.takeIf { it in 1..100 }?.let { readiness.add(time, it) } }
+                TRAINING_LOAD -> record.timestamp?.let { time -> record.int(3)?.let { loads.add(time, it) } }
             }
         }
     }
@@ -396,7 +461,8 @@ class HealthReader(private val zone: ZoneId) {
 
     companion object {
         /** The messages this class understands. */
-        val MESSAGES by lazy { setOf(SESSION, EVENT, MONITORING, MONITORING_INFO, RESTING_HEART_RATE, STRESS, SLEEP_STAGE, SLEEP_STATS, HRV_SUMMARY) }
+        val MESSAGES by lazy { setOf(SESSION, EVENT, MONITORING, MONITORING_INFO, RESTING_HEART_RATE, STRESS, SLEEP_STAGE, SLEEP_STATS, HRV_SUMMARY,
+            RESPIRATION, OXYGEN, MAX_MET, TRAINING_READINESS, TRAINING_LOAD) }
 
         private val SAME_START: Duration = Duration.ofMinutes(2)
         private const val MAX_FIRST_STEPS = 500
@@ -407,9 +473,15 @@ class HealthReader(private val zone: ZoneId) {
         private const val MONITORING_INFO = 103
         private const val RESTING_HEART_RATE = 211
         private const val STRESS = 227
+        private const val MAX_MET = 229
+        private const val OXYGEN = 269
         private const val SLEEP_STAGE = 275
+        private const val RESPIRATION = 297
         private const val SLEEP_STATS = 346
+        private const val TRAINING_READINESS = 369
         private const val HRV_SUMMARY = 370
+        private const val TRAINING_LOAD = 378
+        private const val CYCLING = 1
 
         private const val SLEEP_EVENT = 74
         private const val AWAKE = 1

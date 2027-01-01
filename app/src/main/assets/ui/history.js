@@ -38,9 +38,9 @@ const History = (() => {
   /** Values by date. Drinks count for the evening they belong to, also after midnight. */
   function values(data, key) {
     switch (key) {
-      case 'hr': case 'bb': case 'steps': case 'resting': case 'stress': return pick(data.days, key);
+      case 'hr': case 'bb': case 'steps': case 'resting': case 'stress': case 'vo2max': case 'readiness': case 'load': return pick(data.days, key);
       case 'sleep': return Object.fromEntries(data.nights.map(n => [n.date, n.asleep / 60]));
-      case 'score': case 'hrv': return pick(data.nights, key);
+      case 'score': case 'hrv': case 'breathing': case 'oxygen': return pick(data.nights, key);
       case 'water': return water(data.entries);
       case 'alcohol': return Object.fromEntries(Object.entries(Insights.alcoholByNight(data.entries)).map(([night, { grams }]) => [shift(night, -1), grams]));
       case 'pressure': return pressure(data.entries);

@@ -65,6 +65,55 @@ class HealthReaderTest {
     }
 
     @Test
+    fun `reads breathing and blood oxygen during sleep`() {
+        fun breath(at: String, value: Long) = arrayOf(Triple(0, SINT16, value), time(at))
+        fun oxygen(at: String, value: Long) = arrayOf(Triple(0, UINT8, value), time(at))
+        val monitor = FitBuilder()
+            .record(297, *breath("2026-12-30T22:00:00Z", 2200)) // before sleep
+            .record(297, *breath("2026-12-31T00:00:00Z", 1400))
+            .record(297, *breath("2026-12-31T00:01:00Z", 1500))
+            .record(297, *breath("2026-12-31T00:02:00Z", -100)) // could not measure
+            .record(269, *oxygen("2026-12-31T00:00:00Z", 94))
+            .record(269, *oxygen("2026-12-31T01:00:00Z", 96))
+            .record(269, *oxygen("2026-12-31T01:30:00Z", 0))
+        val result = read(FileType.SLEEP to night, FileType.MONITOR to monitor).nights.single()
+        assertEquals(14.5, result.breathing!!, 0.0)
+        assertEquals(95, result.oxygen)
+        assertNull(read(FileType.SLEEP to night).nights.single().breathing)
+    }
+
+    @Test
+    fun `reads fitness values, the last of each day`() {
+        val metrics = FitBuilder()
+            .record(229, Triple(0, UINT32, at("2026-12-31T10:00:00Z")), Triple(2, UINT16, 472), Triple(8, ENUM, 0))
+            .record(229, Triple(0, UINT32, at("2026-12-31T11:00:00Z")), Triple(2, UINT16, 390), Triple(8, ENUM, 1)) // cycling
+            .record(369, Triple(0, UINT8, 55), time("2026-12-31T12:00:00Z"))
+            .record(369, Triple(0, UINT8, 70), time("2026-12-31T06:00:00Z"))
+            .record(378, Triple(3, UINT16, 410), Triple(4, UINT16, 380), time("2026-12-31T12:00:00Z"))
+        val result = read(FileType.METRICS to metrics)
+        val day = result.days.single()
+        assertEquals(47.2, day.vo2max!!, 0.0)
+        assertEquals(55, day.readiness)
+        assertEquals(410, day.load)
+        assertEquals(result, HealthDataCodec.decode(HealthDataCodec.encode(result)))
+    }
+
+    @Test
+    fun `opens a history stored before these values existed`() {
+        val bytes = java.io.ByteArrayOutputStream()
+        java.io.DataOutputStream(java.util.zip.DeflaterOutputStream(bytes)).use { out ->
+            out.writeByte(1)
+            out.writeInt(0) // nights
+            out.writeInt(1)
+            out.writeLong(LocalDate.of(2026, 12, 31).toEpochDay())
+            for (value in listOf(9000, 51, 30, 80, 20)) out.writeInt(value)
+            out.writeInt(0) // activities
+            out.writeInt(0) // curves
+        }
+        assertEquals(listOf(Day(LocalDate.of(2026, 12, 31), 9000, 51, 30, 80, 20)), HealthDataCodec.decode(bytes.toByteArray()).days)
+    }
+
+    @Test
     fun `gives no stages when the watch sent only placeholders`() {
         val file = FitBuilder()
             .record(21, *sleepEvent(0, "2026-12-30T23:00:00Z"))

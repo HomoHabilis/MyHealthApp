@@ -102,7 +102,10 @@ class FakeWatch(private val files: Map<WatchFile, ByteArray>, private val packet
                 MessageType.DEVICE_INFORMATION -> if (reader.remaining > 1) send(MessageType.CONFIGURATION) { u8(2).u16(0xFFFF) }
                 MessageType.FILE_TRANSFER_DATA -> {
                     check(reader.u8() == Status.ACK)
-                    if (reader.u8() == 0) sendChunk() else sending = null
+                    if (reader.u8() == 0) {
+                        check(reader.u32() == position.toLong()) { "The phone must name the next position" }
+                        sendChunk()
+                    } else sending = null
                 }
             }
         }

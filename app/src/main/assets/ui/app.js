@@ -226,7 +226,8 @@ const App = (() => {
       const known = before.map(n => n[key]).filter(v => v != null);
       return known.length >= 3 ? `usually ${number(Insights.mean(known))}${unit}` : '';
     };
-    parts.push(element(`<div class="tiles">${[['hr', 'Heart rate', 'bpm'], ['hrLow', 'Lowest heart rate', 'bpm'], ['hrv', 'HRV', 'ms'], ['deep', 'Deep sleep', 'min']].map(([key, name, unit]) =>
+    parts.push(element(`<div class="tiles">${[['hr', 'Heart rate', 'bpm'], ['hrLow', 'Lowest heart rate', 'bpm'], ['hrv', 'HRV', 'ms'], ['deep', 'Deep sleep', 'min'],
+      ...[['breathing', 'Breathing', 'per min'], ['oxygen', 'Blood oxygen', '%']].filter(([key]) => night[key] != null)].map(([key, name, unit]) =>
       `<div class="tile"><p>${name}</p><p class="figure">${figure(night[key] == null ? null : Math.round(night[key]), unit)}</p><p>${usual(key, ` ${unit}`) || '&nbsp;'}</p></div>`).join('')}</div>`));
     if (d.nights.length > 1) {
       const recent = d.nights.slice(0, 14).reverse();
@@ -250,7 +251,7 @@ const App = (() => {
     [...chips.children].forEach((chip, i) => { chip.onclick = () => { range = [7, 30, 90][i]; render(true); }; });
     parts.push(chips);
     const x = [[0, short(dates[0]), 'start'], [range - 1, 'Today', 'end']], labels = dates.map(short);
-    for (const key of ['steps', 'sleep', 'score', 'resting', 'hrv', 'stress', 'pressure', 'alcohol', 'water']) {
+    for (const key of ['steps', 'sleep', 'score', 'resting', 'hrv', 'breathing', 'oxygen', 'stress', 'vo2max', 'readiness', 'load', 'pressure', 'alcohol', 'water']) {
       const byDate = History.values(d, key), values = dates.map(date => byDate[date] ?? null), known = values.filter(v => v != null);
       if (!known.length) continue;
       const { title, unit = '', what = 'days' } = METRICS[key];
@@ -276,6 +277,11 @@ const App = (() => {
     score: { title: 'Sleep score', color: 'violet', kind: 'line', what: 'nights', noDay: true },
     resting: { title: 'Resting heart rate', unit: 'bpm', color: 'red', kind: 'line', noDay: true },
     hrv: { title: 'Overnight HRV', unit: 'ms', color: 'aqua', kind: 'line', what: 'nights', noDay: true },
+    breathing: { title: 'Breathing in sleep', unit: 'per min', color: 'aqua', kind: 'line', show: v => number(v, 1), what: 'nights', noDay: true },
+    oxygen: { title: 'Blood oxygen in sleep', unit: '%', color: 'blue', kind: 'line', what: 'nights', noDay: true },
+    vo2max: { title: 'VO2 max', color: 'green', kind: 'line', show: v => number(v, 1), noDay: true },
+    readiness: { title: 'Training readiness', color: 'green', kind: 'line', noDay: true },
+    load: { title: 'Training load', color: 'orange', kind: 'line', noDay: true },
     pressure: { title: 'Blood pressure', kind: 'pressure' },
     alcohol: { title: 'Alcohol', unit: 'g', color: 'orange', kind: 'bars', what: 'days with drinks' },
     water: { title: 'Water', unit: 'L', color: 'blue', kind: 'bars', show: v => number(v, 1) },

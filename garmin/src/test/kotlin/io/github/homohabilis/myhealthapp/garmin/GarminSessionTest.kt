@@ -69,7 +69,8 @@ class GarminSessionTest {
         val watch = watch()
         val phone = Phone(watch).run { start() }
         assertEquals("Forerunner 255", phone.ready)
-        val introduction = watch.received.filter { it.type == MessageType.RESPONSE }.map { it.payload }.first { it.size > 3 }
+        val answers = watch.received.filter { it.type == MessageType.RESPONSE }.map { it.payload }
+        val introduction = answers.single { Reader(it).u16() == MessageType.DEVICE_INFORMATION } // once, not twice
         val reader = Reader(introduction)
         assertEquals(MessageType.DEVICE_INFORMATION, reader.u16())
         assertEquals(Status.ACK, reader.u8())
@@ -145,8 +146,8 @@ class GarminSessionTest {
         assertEquals(77, reader.u32())
         assertEquals(Instant.parse("2026-12-31T12:00:00Z"), GarminTime.toInstant(reader.u32()))
         assertEquals(3600, reader.u32())
-        assertEquals(Instant.parse("2027-10-31T01:00:00Z"), GarminTime.toInstant(reader.u32()))
         assertEquals(Instant.parse("2027-03-28T01:00:00Z"), GarminTime.toInstant(reader.u32()))
+        assertEquals(Instant.parse("2027-10-31T01:00:00Z"), GarminTime.toInstant(reader.u32()))
     }
 
     @Test

@@ -11,6 +11,9 @@ const Charts = (() => {
     const step = [1, 2, 2.5, 5, 10].map(m => m * power).find(s => s >= rough);
     const from = Math.floor(low / step) * step, result = [];
     for (let v = from; v < high + step * 0.999; v += step) result.push(Math.round(v * 1000) / 1000);
+    // When every value is the same there is only one mark, and a scale needs two.
+    if (result.length === 1) result.push(from + step);
+    if (low === high && low === from && from > 0) result.unshift(from - step);
     return result;
   }
   const compact = v => v >= 10000 ? `${number(v / 1000)}k` : number(v, 1);
