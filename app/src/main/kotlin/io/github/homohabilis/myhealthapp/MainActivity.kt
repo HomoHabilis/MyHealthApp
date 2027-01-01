@@ -12,9 +12,11 @@ import android.companion.AssociationInfo
 import android.companion.AssociationRequest
 import android.companion.BluetoothLeDeviceFilter
 import android.companion.CompanionDeviceManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
@@ -32,12 +34,15 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import java.io.File
+import java.io.IOException
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.Executors
 import java.util.regex.Pattern
+import io.github.homohabilis.myhealthapp.garmin.HealthData
 import org.json.JSONObject
 
 /**
@@ -51,6 +56,11 @@ class MainActivity : Activity(), WatchSync.Events {
     private lateinit var sync: WatchSync
     private lateinit var page: WebView
     private val reader = Executors.newSingleThreadExecutor()
+    private val importer = Executors.newSingleThreadExecutor()
+
+    /** What the page shows, kept only while the app is on the screen. */
+    @Volatile
+    private var shown: HealthData? = null
     private val log = ArrayDeque<String>()
     private var visible = false
     private var pageReady = false
@@ -63,7 +73,7 @@ class MainActivity : Activity(), WatchSync.Events {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         vault = Vault(applicationContext)
-        store = HealthStore(SealedFolder(File(filesDir, "watch"), vault, ::onLog))
+        store = HealthStore(SealedFolder(File(filesDir, "watch"), vault, ::onLog), SealedFolder(File(filesDir, "history"), vault, ::onLog))
         journal = Journal(SealedFolder(File(filesDir, "journal"), vault, ::onLog))
         sync = WatchSync(applicationContext, store, this)
         setRecentsScreenshotEnabled(false) // keeps health data out of the recent apps screen
@@ -82,6 +92,7 @@ class MainActivity : Activity(), WatchSync.Events {
         visible = false
         if (!unlocking) unlockDeclined = false // asks again the next time the app opens
         run("App.clear()")
+        shown = null
         vault.forgetKeys()
     }
 
@@ -89,6 +100,7 @@ class MainActivity : Activity(), WatchSync.Events {
         super.onDestroy()
         sync.close()
         reader.shutdown()
+        importer.shutdownNow()
         page.destroy()
     }
 
@@ -148,6 +160,16 @@ class MainActivity : Activity(), WatchSync.Events {
 
         @JavascriptInterface
         fun chooseWatch() = runOnUiThread { if (!status.second) withBluetooth(this@MainActivity::chooseWatch) }
+
+        /** Answers at once, on the page's own thread. */
+        @JavascriptInterface
+        fun details(date: String): String = shown?.let { HealthJson.details(it, LocalDate.parse(date)).toString() } ?: "{}"
+
+        @JavascriptInterface
+        fun chooseExport() = runOnUiThread { if (!status.second) this@MainActivity.chooseExport() }
+
+        @JavascriptInterface
+        fun requestExport() = runOnUiThread { open(Intent(Intent.ACTION_VIEW, Uri.parse(GARMIN_ACCOUNT))) }
 
         @JavascriptInterface
         fun shareLog() = runOnUiThread { this@MainActivity.shareLog() }
@@ -225,6 +247,10 @@ class MainActivity : Activity(), WatchSync.Events {
 
     @Deprecated("The replacement needs an extra library")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_EXPORT && resultCode == RESULT_OK && data != null) {
+            val several = data.clipData?.let { clip -> List(clip.itemCount) { clip.getItemAt(it).uri } }
+            importExport(several ?: listOfNotNull(data.data))
+        }
         if (requestCode != REQUEST_WATCH) return
         val chosen = data?.getParcelableExtra(CompanionDeviceManager.EXTRA_ASSOCIATION, AssociationInfo::class.java)
         val device = chosen?.associatedDevice?.bleDevice?.device
@@ -241,6 +267,59 @@ class MainActivity : Activity(), WatchSync.Events {
 
     private fun savedAddress() = settings.getString(WATCH_ADDRESS, null)
     private fun bluetooth() = getSystemService(BluetoothManager::class.java)!!.adapter
+
+    // Importing
+
+    private fun chooseExport() = open(
+        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true),
+        REQUEST_EXPORT,
+    )
+
+    private fun open(intent: Intent, request: Int = -1) = try {
+        startActivityForResult(intent, request)
+    } catch (e: ActivityNotFoundException) {
+        setStatus("No app on this phone can open that.")
+    }
+
+    private fun importExport(files: List<Uri>) {
+        if (status.second || files.isEmpty()) return
+        setStatus("Opening the Garmin file", busy = true)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        importer.execute {
+            val message = try {
+                readExport(files)
+            } catch (e: Throwable) { // also running out of memory, which must not close the app
+                onLog("Import failed: ${e.javaClass.simpleName} ${e.stackTrace.firstOrNull { line -> packageName in line.className }}")
+                when (e) {
+                    is UserNotAuthenticatedException -> "Unlock the app and choose the file again."
+                    is Vault.NoScreenLockException -> "Set a screen lock on the phone first. The encryption depends on it."
+                    is OutOfMemoryError -> "This file is too large for the phone's memory. Nothing was changed."
+                    is IOException -> "Could not read the file to its end. Nothing was changed."
+                    else -> "The import failed. Nothing was changed."
+                }
+            }
+            runOnUiThread {
+                setStatus(message)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                showStoredData()
+            }
+        }
+    }
+
+    private fun readExport(files: List<Uri>): String {
+        store.loadHistory() // finds out now, not after minutes of work, whether the app has to be unlocked
+        val export = GarminExport(ZoneId.systemDefault()) { count -> onStatus("Reading Garmin history, %,d files so far. Keep the app open.".format(count)) }
+        for (file in files) (contentResolver.openInputStream(file) ?: throw IOException("No content")).use { export.add(it.buffered()) }
+        onStatus("Putting your history together")
+        val data = export.result()
+        onLog("Import: ${export.used} files used, ${export.damaged} damaged, ${data.days.size} days, ${data.curves.size} curves, ${data.nights.size} nights, ${data.activities.size} activities")
+        val first = (data.days.map { it.date } + data.nights.map { it.date }).minOrNull()
+        if (first == null && data.activities.isEmpty()) return "No health data in this file. Choose the ZIP file that Garmin sent you."
+        store.saveHistory(data)
+        return "Imported %,d days, %,d nights and %,d activities.".format(data.days.size, data.nights.size, data.activities.size)
+    }
 
     // Events from the sync thread
 
@@ -289,7 +368,11 @@ class MainActivity : Activity(), WatchSync.Events {
     private fun showStoredData() {
         if (reader.isShutdown || !pageReady || !visible) return
         reader.execute {
-            val loaded = runCatching { HealthJson.write(store.load(), journal.load()).put("waiting", journal.waiting).toString() }
+            val loaded = runCatching {
+                val data = store.load()
+                shown = if (visible) data else null
+                HealthJson.write(data, journal.load()).put("waiting", journal.waiting).toString()
+            }
             runOnUiThread {
                 // The answer can arrive after the app left the screen.
                 if (visible) loaded.onSuccess { run("App.setData($it)") }.onFailure {
@@ -328,6 +411,8 @@ class MainActivity : Activity(), WatchSync.Events {
     private companion object {
         const val REQUEST_PERMISSION = 1
         const val REQUEST_WATCH = 2
+        const val REQUEST_EXPORT = 3
+        const val GARMIN_ACCOUNT = "https://www.garmin.com/account/datamanagement/"
         const val WATCH_ADDRESS = "watch-address"
         const val MAX_LOG_LINES = 1000
         const val LIGHT_BARS =

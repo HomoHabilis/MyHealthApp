@@ -5,15 +5,15 @@ package io.github.homohabilis.myhealthapp
 
 import io.github.homohabilis.myhealthapp.garmin.HealthData
 import java.time.Duration
+import java.time.LocalDate
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Translates between the app and its screens in assets/ui. Values the watch did not record are left out. */
 object HealthJson {
-    /** Drawing a day needs many points, so only the latest days carry them. */
-    private const val CURVES = 400
-
-    fun write(data: HealthData, entries: List<Entry>): JSONObject = JSONObject()
+    fun write(data: HealthData, entries: List<Entry>): JSONObject {
+        val curves = data.curves.associateBy { it.date }
+        return JSONObject()
         .put("nights", JSONArray(data.nights.map { night ->
             JSONObject()
                 .put("date", night.date.toString())
@@ -28,9 +28,6 @@ object HealthJson {
                 .putOpt("hr", night.averageHeartRate)
                 .putOpt("hrLow", night.lowestHeartRate)
                 .putOpt("hrv", night.hrv)
-                .put("stages", JSONArray(night.stages.map { span ->
-                    JSONArray().put(span.start.toEpochMilli()).put(span.end.toEpochMilli()).put(span.stage.name.lowercase())
-                }))
         }))
         .put("days", JSONArray(data.days.map { day ->
             JSONObject()
@@ -40,16 +37,9 @@ object HealthJson {
                 .putOpt("stress", day.averageStress)
                 .putOpt("bbHigh", day.bodyBatteryHigh)
                 .putOpt("bbLow", day.bodyBatteryLow)
+                .putOpt("hr", range(curves[day.date]?.heartRate))
+                .putOpt("bb", range(curves[day.date]?.bodyBattery))
         }))
-        .put("curves", JSONObject().apply {
-            for (curve in data.curves.take(CURVES)) {
-                put(curve.date.toString(), JSONObject()
-                    .put("hr", numbers(curve.heartRate))
-                    .put("stress", numbers(curve.stress))
-                    .put("bb", numbers(curve.bodyBattery))
-                    .put("steps", numbers(curve.steps)))
-            }
-        })
         .put("activities", JSONArray(data.activities.map { activity ->
             JSONObject()
                 .put("start", activity.start.toEpochMilli())
@@ -60,6 +50,26 @@ object HealthJson {
                 .putOpt("kcal", activity.calories)
         }))
         .put("entries", JSONArray(entries.map(::writeEntry)))
+    }
+
+    /** How one day and the night before it went, five minutes at a time. The screens ask for it when they draw that day. */
+    fun details(data: HealthData, date: LocalDate): JSONObject {
+        val json = JSONObject()
+        data.curves.firstOrNull { it.date == date }?.let { curve ->
+            json.put("curve", JSONObject()
+                .put("hr", numbers(curve.heartRate))
+                .put("stress", numbers(curve.stress))
+                .put("bb", numbers(curve.bodyBattery))
+                .put("steps", numbers(curve.steps)))
+        }
+        return json.put("stages", JSONArray(data.nights.firstOrNull { it.date == date }?.stages.orEmpty().map { span ->
+            JSONArray().put(span.start.toEpochMilli()).put(span.end.toEpochMilli()).put(span.stage.name.lowercase())
+        }))
+    }
+
+    private fun range(values: List<Int?>?): JSONObject? = values?.filterNotNull()?.takeIf { it.isNotEmpty() }?.let {
+        JSONObject().put("low", it.min()).put("high", it.max()).put("mean", it.average())
+    }
 
     fun readEntry(json: JSONObject): Entry.Value = when (val kind = json.getString("kind")) {
         "water" -> Entry.Water(json.getInt("ml"))

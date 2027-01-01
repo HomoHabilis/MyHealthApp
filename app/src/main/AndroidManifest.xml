@@ -12,6 +12,7 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_launcher"
+        android:largeHeap="true"
         android:label="@string/app_name"
         android:theme="@style/App">
         <!-- The page inside the app is local, so nothing about it needs checking or reporting. -->

@@ -4,6 +4,7 @@
 function sampleData(now = Date.now(), count = 45) {
   let seed = 7;
   const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const range = values => { const known = values.filter(v => v != null); return known.length ? { low: Math.min(...known), high: Math.max(...known), mean: Insights.mean(known) } : null; };
   const around = (middle, spread) => middle + (random() + random() + random() - 1.5) * spread;
   const data = { nights: [], days: [], curves: {}, activities: [], entries: [], sample: true };
   const today = Insights.localDate(now);
@@ -51,7 +52,7 @@ function sampleData(now = Date.now(), count = 45) {
     const stress = curve.stress.filter(v => v != null), battery = curve.bb.filter(v => v != null);
     data.days.unshift({
       date, steps: curve.steps.reduce((a, b) => a + b, 0), resting: Math.round(around(56 + grams * 0.1, 3)),
-      stress: Math.round(Insights.mean(stress)), bbHigh: Math.max(...battery), bbLow: Math.min(...battery),
+      stress: Math.round(Insights.mean(stress)), bbHigh: Math.max(...battery), bbLow: Math.min(...battery), hr: range(curve.hr), bb: range(curve.bb),
     });
     if (random() < 0.35 && back) data.activities.unshift({ start: at(date, walk), sport: random() < 0.6 ? 1 : 2, minutes: Math.round(around(48, 20)), km: around(8, 4), hr: Math.round(around(146, 14)), kcal: Math.round(around(480, 160)) });
     for (let i = 0; i < 4; i++) { const time = at(date, 9 + i * 3); if (time < now) data.entries.push({ id: `w${back}-${i}`, time, kind: 'water', ml: [250, 330, 500][Math.floor(random() * 3)] }); }

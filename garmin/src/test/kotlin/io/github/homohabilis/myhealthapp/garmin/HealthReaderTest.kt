@@ -135,6 +135,43 @@ class HealthReaderTest {
     }
 
     @Test
+    fun `joins files with Garmin's summaries`() {
+        val date = LocalDate.of(2026, 12, 31)
+        val reader = HealthReader(ZoneId.of("Europe/Madrid"))
+        reader.add(FileType.SLEEP, FitFile.parse(night.build(), HealthReader.MESSAGES))
+        // The summary of the same night must not replace the stages, and its older night has no file.
+        reader.addNight(Instant.parse("2026-12-30T22:50:00Z"), Instant.parse("2026-12-31T02:10:00Z"), Duration.ofMinutes(5), Duration.ofMinutes(5), null, null, 50)
+        reader.addNight(Instant.parse("2026-12-29T22:00:00Z"), Instant.parse("2026-12-30T06:00:00Z"), Duration.ofMinutes(60), Duration.ofMinutes(300), null, Duration.ofMinutes(20), 70)
+        reader.addHrv(date, 44)
+        reader.add(Day(date, 9000, 51, 30, null, null))
+        val result = reader.read()
+        assertEquals(listOf(81, 70), result.nights.map { it.score })
+        assertEquals(Duration.ofMinutes(60), result.nights[0].deep)
+        assertEquals(44, result.nights[0].hrv)
+        assertEquals(Duration.ofMinutes(460), result.nights[1].asleep)
+        assertEquals(Day(date, 9000, 51, 30, null, null), result.days.single())
+    }
+
+    @Test
+    fun `stores and joins a history`() {
+        fun sample(at: String, stress: Long, battery: Long) =
+            arrayOf(Triple(0, SINT16, stress), Triple(1, UINT32, at(at)), Triple(3, SINT8, battery))
+        fun heart(at: String, rate: Long) = arrayOf(time(at), Triple(27, UINT8, rate))
+        val morning = read(
+            FileType.SLEEP to night,
+            FileType.MONITOR to FitBuilder().record(227, *sample("2026-12-31T08:00:00Z", 20, 80)).record(55, *heart("2026-12-31T08:00:00Z", 60)),
+            FileType.ACTIVITY to FitBuilder().record(18, Triple(2, UINT32, at("2026-12-31T09:00:00Z")), Triple(5, ENUM, 1)),
+        )
+        assertEquals(morning, HealthDataCodec.decode(HealthDataCodec.encode(morning)))
+        val evening = read(FileType.MONITOR to FitBuilder().record(227, *sample("2026-12-31T20:00:00Z", 40, 30)))
+        val both = evening.filledFrom(morning)
+        assertEquals(Day(LocalDate.of(2026, 12, 31), null, null, 30, 80, 30), both.days.single())
+        assertEquals(2, both.curves.single().stress.count { it != null })
+        assertEquals(morning.nights, both.nights)
+        assertEquals(morning.activities, both.activities)
+    }
+
+    @Test
     fun `follows compressed timestamps`() {
         val file = FitBuilder().record(20, Triple(253, UINT32, 1000)).record(20, Triple(3, UINT8, 99))
             // Two more records of the last definition, 8 seconds after 1000, then past the 32 second roll-over.

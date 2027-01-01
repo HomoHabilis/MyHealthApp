@@ -31,6 +31,13 @@ const App = (() => {
   let detail = null;
   const data = () => sample ?? real;
 
+  /** The curve of a day and the stages of its night. Kotlin hands them out one day at a time, because a history can be long. */
+  function details(d, date) {
+    if (d.sample) return { curve: d.curves[date], stages: d.nights.find(n => n.date === date)?.stages ?? [] };
+    d.details ??= {};
+    return d.details[date] ??= { stages: [], ...JSON.parse(window.Phone?.details(date) ?? '{}') };
+  }
+
   // Words
 
   const noon = date => { const [y, m, d] = date.split('-').map(Number); return new Date(y, m - 1, d, 12); };
@@ -115,7 +122,7 @@ const App = (() => {
 
   /** Heart rate, Body Battery or stress through one day. Null when there is nothing to show. */
   function curveCard(d, key, date, open) {
-    const curve = d.curves[date], known = curve?.[key].filter(v => v != null) ?? [];
+    const { curve } = details(d, date), known = curve?.[key].filter(v => v != null) ?? [];
     if (!known.length) return null;
     const { title, unit = '', color, hint } = METRICS[key], resting = d.days.find(x => x.date === date)?.resting;
     const look = key !== 'hr' ? { low: 0, high: 100, area: true } : resting ? { reference: { value: resting, label: `Resting ${resting}` } } : {};
@@ -126,7 +133,7 @@ const App = (() => {
   }
 
   function stepsCard(d, date, open) {
-    const steps = d.curves[date]?.steps ?? [], placed = steps.reduce((a, b) => a + b, 0), total = d.days.find(x => x.date === date)?.steps ?? placed;
+    const steps = details(d, date).curve?.steps ?? [], placed = steps.reduce((a, b) => a + b, 0), total = d.days.find(x => x.date === date)?.steps ?? placed;
     if (!placed) return null;
     return chartCard({
       title: open ? 'Steps by hour' : 'Steps', value: number(total), open, columns: ['Hour', 'Steps'], rows: steps.map((v, h) => [hourName(h), number(v)]).filter((_, h) => steps[h]),
@@ -159,12 +166,12 @@ const App = (() => {
       return parts;
     }
 
-    const curve = d.curves[latest.date];
+    const { curve } = details(d, latest.date);
     const battery = curve ? curve.bb.findLast(v => v != null) : null;
     parts.push(element(`<section class="card hero"><div class="ring">${Charts.ring(battery ?? latest.bbHigh, 'blue')}<div><b>${battery ?? '–'}</b><span>Body Battery</span></div></div>
       <div class="facts"><p><b>${latest.steps == null ? '–' : number(latest.steps)}</b>steps</p><p><b>${latest.resting ?? '–'} <small class="sub">bpm</small></b>resting heart rate</p><p><b>${latest.stress ?? '–'}</b>average stress</p></div></section>`));
     parts.push(log);
-    for (const item of Insights.today(d)) parts.push(element(`<section class="card"><h2>${escape(item.title)}</h2><p class="sub">${escape(item.text)}</p></section>`));
+    for (const item of Insights.today(d, curve)) parts.push(element(`<section class="card"><h2>${escape(item.title)}</h2><p class="sub">${escape(item.text)}</p></section>`));
 
     const open = key => () => openDetail(key, 'day', latest.date);
     parts.push(...[...['hr', 'bb', 'stress'].map(key => curveCard(d, key, latest.date, open(key))), stepsCard(d, latest.date, open('steps'))].filter(Boolean));
@@ -185,11 +192,12 @@ const App = (() => {
 
   // Sleep
 
-  function stagesCard(night, open) {
-    if (!night.stages.length) return null;
+  function stagesCard(d, summary, open) {
+    const night = { ...summary, stages: details(d, summary.date).stages };
+    if (!night.asleep || night.light == null) return null;
     const list = [...Charts.STAGES].reverse().filter(([key]) => night[key]);
     return chartCard({
-      title: 'Sleep stages', open, chart: Charts.hypnogram(night, clock), columns: ['Stage', 'Time', 'Share'],
+      title: 'Sleep stages', open, chart: night.stages.length ? Charts.hypnogram(night, clock) : element('<div></div>'), columns: ['Stage', 'Time', 'Share'],
       rows: list.map(([key, name]) => [name, hours(night[key]), `${Math.round(night[key] / (night.asleep + (night.awake ?? 0)) * 100)}%`]),
       legend: `<div class="split">${list.map(([key, , color]) => `<i style="flex:${night[key]};background:var(--${color})"></i>`).join('')}</div>
         <div class="legend">${list.map(([key, name, color]) => `<span><i style="background:var(--${color})"></i>${name} <b>${hours(night[key])}</b></span>`).join('')}</div>`,
@@ -211,7 +219,7 @@ const App = (() => {
     parts.push(pager);
     parts.push(element(`<section class="card hero"><div class="ring">${Charts.ring(night.score, 'violet')}<div><b>${night.score ?? '–'}</b><span>sleep score</span></div></div>
       <div class="facts"><p><b>${hours(night.asleep)}</b>asleep</p><p><b>${clock(night.start)} – ${clock(night.end)}</b>in bed</p><p><b>${drinks ? `${number(drinks.grams)} g` : 'None'}</b>${drinks ? `alcohol, last at ${clock(drinks.last)}` : 'alcohol logged'}</p></div></section>`));
-    const stages = stagesCard(night, () => openDetail('sleep', 'day', night.date));
+    const stages = stagesCard(d, night, () => openDetail('sleep', 'day', night.date));
     if (stages) parts.push(stages);
     const before = d.nights.slice(index + 1, index + 29);
     const usual = (key, unit) => {
@@ -315,7 +323,7 @@ const App = (() => {
     if (key === 'steps') return [stepsCard(d, date)];
     if (key === 'sleep') {
       const night = d.nights.find(n => n.date === date);
-      return night ? [element(`<div class="tiles"><div class="tile"><p>Asleep</p><p class="figure">${hours(night.asleep)}</p></div><div class="tile"><p>In bed</p><p class="figure">${clock(night.start)}–${clock(night.end)}</p></div></div>`), stagesCard(night)] : [];
+      return night ? [element(`<div class="tiles"><div class="tile"><p>Asleep</p><p class="figure">${hours(night.asleep)}</p></div><div class="tile"><p>In bed</p><p class="figure">${clock(night.start)}–${clock(night.end)}</p></div></div>`), stagesCard(d, night)] : [];
     }
     if (!['water', 'alcohol', 'pressure'].includes(key)) return [curveCard(d, key, date)];
     // An evening with drinks runs from noon to noon.
@@ -479,9 +487,19 @@ const App = (() => {
   function moreSheet() {
     openSheet('More', options([
       [sample ? 'Show my data' : 'Show sample data', sample ? '' : 'See what builds up', () => { closeSheet(); showSample(!sample); }],
+      ['Import Garmin history', 'From your data export', importSheet],
       ['Choose another watch', '', () => { closeSheet(); phone('chooseWatch'); }],
       ['Share technical log', 'No health values', () => { closeSheet(); phone('shareLog'); }],
     ]));
+  }
+
+  function importSheet() {
+    const choose = element('<button class="wide">Choose the ZIP file</button>'), request = element('<button class="wide quiet">Open Garmin\'s website</button>');
+    choose.onclick = () => { closeSheet(); showSample(false); phone('chooseExport'); };
+    request.onclick = () => { closeSheet(); phone('requestExport'); };
+    openSheet('Import Garmin history', element(`<ol class="steps"><li>Sign in on Garmin's website and ask for <b>Export Your Data</b>.</li><li>Garmin emails you a link, often within two days. Download the ZIP file to this phone and leave it zipped.</li>
+      <li>Choose it here. Reading years of data can take several minutes.</li></ol>`), choose, request,
+      element('<p class="note">The file is read on this phone and stored encrypted. Afterwards, delete the ZIP file, because that one is not encrypted.</p>'));
   }
 
   // Frame

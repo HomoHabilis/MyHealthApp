@@ -1,0 +1,182 @@
+/*
+ * MyHealthApp. Licensed under the GNU Affero General Public License v3 or later, see LICENSE.
+ */
+package io.github.homohabilis.myhealthapp
+
+import io.github.homohabilis.myhealthapp.garmin.Activity
+import io.github.homohabilis.myhealthapp.garmin.Day
+import io.github.homohabilis.myhealthapp.garmin.FileType
+import io.github.homohabilis.myhealthapp.garmin.FitFile
+import io.github.homohabilis.myhealthapp.garmin.HealthData
+import io.github.homohabilis.myhealthapp.garmin.HealthReader
+import io.github.homohabilis.myhealthapp.garmin.ProtocolException
+import java.io.IOException
+import java.io.InputStream
+import java.io.InterruptedIOException
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.zip.ZipInputStream
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import org.json.JSONTokener
+
+/**
+ * Reads the ZIP file from "Export Your Data" on Garmin's website. It holds the original files of the watch, in more
+ * ZIP files inside, and Garmin's own summaries as JSON. Garmin does not document any of it, so everything is optional.
+ *
+ * The content goes through memory only, because a copy on the phone's storage would not be encrypted.
+ */
+class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
+    private val reader = HealthReader(zone)
+
+    /** Files that held health data. */
+    var used = 0
+        private set
+    var damaged = 0
+        private set
+    private var seen = 0
+    private val manual = mutableListOf<Activity>()
+
+    /** Can be called several times, for an export that came in parts. */
+    fun add(input: InputStream) = readZip(input, 0)
+
+    fun result(): HealthData {
+        manual.forEach(reader::add) // after the files, which know more
+        return reader.read()
+    }
+
+    private fun readZip(input: InputStream, depth: Int) {
+        val zip = ZipInputStream(input)
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+            val entry = zip.nextEntry ?: break
+            if (entry.isDirectory) continue
+            val name = entry.name.substringAfterLast('/').lowercase()
+            try {
+                when {
+                    name.endsWith(".zip") && depth < MAX_DEPTH -> readZip(zip, depth + 1)
+                    name.endsWith(".fit") -> addFit(read(zip))
+                    name.endsWith(".json") -> summaryReader(name)?.let { use ->
+                        for (item in items(JSONTokener(String(read(zip))).nextValue())) use(item)
+                        used++
+                    }
+                }
+            } catch (e: InterruptedIOException) {
+                throw e
+            } catch (e: ProtocolException) {
+                damaged++
+            } catch (e: JSONException) { // not a RuntimeException on Android
+                damaged++
+            } catch (e: RuntimeException) {
+                damaged++
+            } catch (e: IOException) {
+                // A broken archive inside the export must not hide the rest.
+                if (depth > 0 || !name.endsWith(".zip")) throw e
+                damaged++
+            }
+            if (++seen % 25 == 0) onProgress(seen)
+        }
+    }
+
+    private fun read(zip: InputStream): ByteArray {
+        val content = zip.readNBytes(MAX_SIZE + 1)
+        if (content.size > MAX_SIZE) throw ProtocolException("Too large to be one of Garmin's files")
+        return content
+    }
+
+    private fun addFit(content: ByteArray) {
+        val records = FitFile.parse(content, MESSAGES)
+        val type = FileType.of(records) ?: return
+        reader.add(type, records)
+        if (type != FileType.METRICS) used++
+    }
+
+    private fun summaryReader(name: String): ((JSONObject) -> Unit)? = when {
+        "sleepdata" in name -> ::addNight
+        name.startsWith("udsfile") -> ::addDay
+        "healthstatusdata" in name -> ::addHealthStatus
+        "summarizedactivities" in name -> ::addActivity
+        else -> null
+    }
+
+    /** The records in a file, which are in a list, sometimes with one more object and list around them. */
+    private fun items(value: Any?): List<JSONObject> = when (value) {
+        is JSONArray -> (0 until value.length()).mapNotNull(value::optJSONObject).flatMap { inner ->
+            inner.optJSONArray("summarizedActivitiesExport")?.let(::items) ?: listOf(inner)
+        }
+        is JSONObject -> value.keys().asSequence().mapNotNull(value::optJSONArray).firstOrNull()?.let(::items) ?: listOf(value)
+        else -> emptyList()
+    }
+
+    private fun addNight(json: JSONObject) {
+        val start = json.time("sleepStartTimestampGMT") ?: return
+        val end = json.time("sleepEndTimestampGMT") ?: return
+        fun stage(name: String) = json.whole("${name}SleepSeconds")?.let { Duration.ofSeconds(it.toLong()) }
+        val (deep, light, rem) = listOf("deep", "light", "rem").map(::stage)
+        // The watch was not worn, or it found no sleep.
+        if (listOfNotNull(deep, light, rem).none { it > Duration.ZERO }) return
+        reader.addNight(start, end, deep, light, rem, stage("awake"), json.optJSONObject("sleepScores")?.whole("overallScore"))
+        json.whole("avgOvernightHrv")?.let { value -> json.date()?.let { reader.addHrv(it, value) } }
+    }
+
+    private fun addDay(json: JSONObject) {
+        val date = json.date() ?: return
+        val battery = json.optJSONObject("bodyBattery")?.optJSONArray("bodyBatteryStatList")?.let(::items).orEmpty()
+        fun battery(kind: String) = battery.firstOrNull { it.optString("bodyBatteryStatType") == kind }?.whole("statsValue")
+        val stress = json.optJSONObject("allDayStress")?.optJSONArray("aggregatorList")?.let(::items)
+            ?.firstOrNull { it.optString("type") == "TOTAL" }?.whole("averageStressLevel")
+        val day = Day(
+            date, json.whole("totalSteps"), (json.whole("restingHeartRate") ?: json.whole("currentDayRestingHeartRate"))?.takeIf { it > 0 },
+            stress, battery("HIGHEST"), battery("LOWEST"),
+        )
+        if (day != Day(date, null, null, null, null, null)) reader.add(day)
+    }
+
+    private fun addHealthStatus(json: JSONObject) {
+        val value = json.optJSONArray("metrics")?.let(::items)?.firstOrNull { it.optString("type") == "HRV" }?.whole("value") ?: return
+        json.date()?.takeIf { value > 0 }?.let { reader.addHrv(it, value) }
+    }
+
+    /** Most activities are also in a file of the watch. This adds the ones that were typed in by hand. */
+    private fun addActivity(json: JSONObject) {
+        val start = json.number("startTimeGmt") ?: json.number("beginTimestamp") ?: return
+        manual += Activity(
+            Instant.ofEpochMilli(start.toLong()), sport(json.optString("activityType")),
+            json.number("duration")?.let { Duration.ofMillis(it.toLong()) }, json.number("distance")?.div(100), json.whole("avgHr"), calories = null,
+        )
+    }
+
+    private fun sport(type: String) = when {
+        "running" in type -> 1
+        "cycling" in type || "biking" in type -> 2
+        "swimming" in type -> 5
+        "walking" in type -> 11
+        "hiking" in type -> 17
+        "rowing" in type -> 15
+        "ski" in type -> 13
+        "training" in type || "yoga" in type || "cardio" in type -> 10
+        else -> null
+    }
+
+    private fun JSONObject.number(key: String) = (opt(key) as? Number)?.toDouble()?.takeIf { it.isFinite() }
+
+    /** Garmin writes -1 and -2 for "no data". */
+    private fun JSONObject.whole(key: String) = number(key)?.takeIf { it in 0.0..1e9 }?.let { Math.round(it).toInt() }
+
+    private fun JSONObject.time(key: String) = runCatching { LocalDateTime.parse(getString(key)).toInstant(ZoneOffset.UTC) }.getOrNull()
+
+    private fun JSONObject.date() = runCatching {
+        LocalDate.parse((optJSONObject("calendarDate")?.getString("date") ?: getString("calendarDate")).take(10))
+    }.getOrNull()
+
+    private companion object {
+        const val MAX_DEPTH = 2
+        const val MAX_SIZE = 64 * 1024 * 1024
+        val MESSAGES = HealthReader.MESSAGES + 0 // the record that says what a file is
+    }
+}

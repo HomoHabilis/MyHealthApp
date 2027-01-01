@@ -23,16 +23,6 @@ const History = (() => {
 
   const pick = (list, key) => Object.fromEntries(list.filter(x => x[key] != null).map(x => [x.date, x[key]]));
 
-  /** Lowest, highest and average of every day that has measurements. */
-  function ranges(curves, key) {
-    const result = {};
-    for (const [date, curve] of Object.entries(curves)) {
-      const known = curve[key].filter(v => v != null);
-      if (known.length) result[date] = { low: Math.min(...known), high: Math.max(...known), mean: mean(known) };
-    }
-    return result;
-  }
-
   function water(entries) {
     const result = {};
     for (const e of entries) if (e.kind === 'water') result[localDate(e.time)] = (result[localDate(e.time)] ?? 0) + e.ml / 1000;
@@ -48,8 +38,7 @@ const History = (() => {
   /** Values by date. Drinks count for the evening they belong to, also after midnight. */
   function values(data, key) {
     switch (key) {
-      case 'hr': case 'bb': return ranges(data.curves, key);
-      case 'steps': case 'resting': case 'stress': return pick(data.days, key);
+      case 'hr': case 'bb': case 'steps': case 'resting': case 'stress': return pick(data.days, key);
       case 'sleep': return Object.fromEntries(data.nights.map(n => [n.date, n.asleep / 60]));
       case 'score': case 'hrv': return pick(data.nights, key);
       case 'water': return water(data.entries);

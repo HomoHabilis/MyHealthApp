@@ -22,6 +22,12 @@ enum class FileType(val dataType: Int, val subType: Int) {
     ;
 
     companion object {
+        /** For files outside the watch, which say what they are in their first record. */
+        fun of(records: List<FitRecord>): FileType? {
+            val type = records.firstOrNull { it.message == 0 }?.int(0)
+            return entries.firstOrNull { it.subType == type }
+        }
+
         fun of(dataType: Int, subType: Int) = entries.firstOrNull { it.dataType == dataType && it.subType == subType }
     }
 }

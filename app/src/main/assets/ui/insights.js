@@ -63,7 +63,10 @@ const Insights = (() => {
     return result;
   };
 
-  function comparisons(data) {
+  /** Uses the last year, because habits and fitness change, and old differences would hide today's. */
+  function comparisons(all) {
+    const newest = [all.nights[0]?.date, all.days[0]?.date].filter(Boolean).sort().at(-1), from = newest && shift(newest, -365);
+    const data = { ...all, nights: all.nights.filter(n => n.date > from), days: all.days.filter(d => d.date > from) };
     const result = [];
     const alcohol = alcoholByNight(data.entries);
     const first = Object.keys(alcohol).sort()[0];
@@ -106,10 +109,9 @@ const Insights = (() => {
   }
 
   /** Plain observations about the newest day, some of which need no history. */
-  function today(data) {
+  function today(data, curve) {
     const day = data.days[0], result = [];
     if (!day) return result;
-    const curve = data.curves[day.date];
     const usual = key => {
       const past = data.days.slice(1, 29).map(d => d[key]).filter(v => v != null);
       return past.length >= 7 ? past : null;

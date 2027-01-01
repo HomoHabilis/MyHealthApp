@@ -41,15 +41,16 @@ object FitFile {
         false
     }
 
-    fun parse(content: ByteArray): List<FitRecord> {
+    /** [only] names the messages that matter. Others are left out, which is much faster for long activities. */
+    fun parse(content: ByteArray, only: Set<Int>? = null): List<FitRecord> {
         val records = mutableListOf<FitRecord>()
         var start = 0
         // Several FIT files may be joined into one.
-        do start = parseOne(content, start, records) while (start < content.size)
+        do start = parseOne(content, start, records, only) while (start < content.size)
         return records
     }
 
-    private fun parseOne(content: ByteArray, start: Int, records: MutableList<FitRecord>): Int {
+    private fun parseOne(content: ByteArray, start: Int, records: MutableList<FitRecord>, only: Set<Int>?): Int {
         val header = Reader(content, start)
         val headerSize = header.u8()
         if (headerSize < 12) throw ProtocolException("FIT header too short")
@@ -65,11 +66,11 @@ object FitFile {
         if (crc != fromData && crc != Crc16.compute(content, start, (end - start).toInt())) {
             throw ProtocolException("FIT checksum mismatch")
         }
-        parseRecords(ByteBuffer.wrap(content, dataStart, dataSize.toInt()), records)
+        parseRecords(ByteBuffer.wrap(content, dataStart, dataSize.toInt()), records, only)
         return end.toInt() + 2
     }
 
-    private fun parseRecords(buffer: ByteBuffer, records: MutableList<FitRecord>) {
+    private fun parseRecords(buffer: ByteBuffer, records: MutableList<FitRecord>, only: Set<Int>?) {
         val definitions = arrayOfNulls<Definition>(16)
         var clock: Long? = null
         try {
@@ -83,8 +84,10 @@ object FitFile {
                 val definition = definitions[if (compressed) (head shr 5) and 3 else head and 0xF]
                     ?: throw ProtocolException("FIT record without a definition")
                 val fields = HashMap<Int, Any>()
+                val wanted = only == null || definition.message in only
                 for (field in definition.fields) {
-                    decode(buffer, field, definition.order)?.let { fields[field.number] = it }
+                    if (!wanted && field.number != FitRecord.TIMESTAMP) buffer.position(buffer.position() + field.size)
+                    else decode(buffer, field, definition.order)?.let { fields[field.number] = it }
                 }
                 buffer.position(buffer.position() + definition.developerBytes)
                 if (compressed) {
@@ -95,7 +98,7 @@ object FitFile {
                 }
                 val record = FitRecord(definition.message, fields)
                 record.timestamp?.let { clock = it }
-                records += record
+                if (wanted) records += record
             }
         } catch (e: java.nio.BufferUnderflowException) {
             throw ProtocolException("FIT record is cut short")

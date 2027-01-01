@@ -31,6 +31,6 @@ test('a drink after midnight counts for the evening before', () => {
 });
 
 test('days without heart rate are left out', () => {
-  const curves = { a: { hr: [null, 60, 90] }, b: { hr: [null] } };
-  assert.deepEqual(History.values({ curves }, 'hr'), { a: { low: 60, high: 90, mean: 75 } });
+  const hr = { low: 60, high: 90, mean: 75 };
+  assert.deepEqual(History.values({ days: [{ date: 'a', hr }, { date: 'b' }] }, 'hr'), { a: hr });
 });
