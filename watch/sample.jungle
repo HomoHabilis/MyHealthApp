@@ -1,0 +1,4 @@
+# The same app with invented numbers, which walks through its own screens so that they can be checked.
+project.manifest = manifest-sample.xml
+base.sourcePath = source;sample
+base.resourcePath = resources
