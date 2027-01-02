@@ -188,7 +188,7 @@ class GarminExportTest {
         val day10 = result.result().days.single()
         assertEquals(LocalDate.of(2026, 3, 10), day10.date)
         assertEquals(expected, day10.values)
-        assertEquals(mapOf("HydrationLogFile.json" to "calendarDate, valueInML, uuid(uuid)", "RunRacePredictions.json" to "someTime, inner(word)"), result.fieldNames)
+        assertEquals(mapOf("HydrationLogFile.json" to "calendarDate, uuid(uuid), valueInML", "RunRacePredictions.json" to "inner(word), someTime"), result.fieldNames)
     }
 
     @Test

@@ -332,7 +332,7 @@ class GarminExport(private val zone: ZoneId, private val onProgress: (Int) -> Un
 
         /** Field names are fixed words of Garmin's. Anything that is not plain letters is left out, as it could be data. */
         private fun fieldsOf(json: JSONObject, depth: Int = 0): String = json.keys().asSequence().filter { key -> key.length < 40 && key.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } && key.any(Char::isLetter) }
-            .take(30).joinToString { key ->
+            .sorted().take(30).joinToString { key ->
                 val inner = json.optJSONObject(key) ?: json.optJSONArray(key)?.optJSONObject(0)
                 if (inner == null || depth > 1) key else "$key(${fieldsOf(inner, depth + 1)})"
             }
