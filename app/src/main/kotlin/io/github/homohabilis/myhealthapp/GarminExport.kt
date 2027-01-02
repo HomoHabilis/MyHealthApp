@@ -5,11 +5,13 @@ package io.github.homohabilis.myhealthapp
 
 import io.github.homohabilis.myhealthapp.garmin.Activity
 import io.github.homohabilis.myhealthapp.garmin.Day
+import io.github.homohabilis.myhealthapp.garmin.DayValue
 import io.github.homohabilis.myhealthapp.garmin.FileType
 import io.github.homohabilis.myhealthapp.garmin.FitFile
 import io.github.homohabilis.myhealthapp.garmin.HealthData
 import io.github.homohabilis.myhealthapp.garmin.HealthReader
 import io.github.homohabilis.myhealthapp.garmin.ProtocolException
+import io.github.homohabilis.myhealthapp.garmin.TRAINING_STATUSES
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
@@ -30,7 +32,7 @@ import org.json.JSONTokener
  *
  * The content goes through memory only, because a copy on the phone's storage would not be encrypted.
  */
-class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
+class GarminExport(private val zone: ZoneId, private val onProgress: (Int) -> Unit) {
     private val reader = HealthReader(zone)
 
     /** Files that held health data. */
@@ -51,6 +53,12 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
 
     /** Kinds of files that this app does not use, and how many there are. */
     val unused = sortedMapOf<String, Int>()
+
+    /** What the fields are called in files that may be worth reading, or that gave nothing. Never their values. */
+    val fieldNames = sortedMapOf<String, String>()
+
+    /** How many values came from Garmin's training files. */
+    val training = sortedMapOf<String, Int>()
 
     /** Valid but unusual ways in which the archive was written. */
     val oddities = sortedMapOf<String, Int>()
@@ -117,8 +125,17 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
             }
             name.endsWith(".fit") -> addFit(read(entry.content))
             name.endsWith(".json") -> {
-                val use = summaryReader(name) ?: return skipped(kindOf(entry.name))
-                for (item in items(JSONTokener(String(read(entry.content))).nextValue())) use(item)
+                val kind = kindOf(entry.name)
+                val use = summaryReader(name)
+                if (use == null && INTERESTING.none { it in name }) return skipped(kind)
+                val items = items(JSONTokener(String(read(entry.content))).nextValue())
+                if (use == null) {
+                    items.firstOrNull()?.let { fieldNames.putIfAbsent(kind, fieldsOf(it)) }
+                    return skipped(kind)
+                }
+                val before = training.values.sum()
+                items.forEach(use)
+                if (items.isNotEmpty() && TRAINING.any { it in name } && training.values.sum() == before) fieldNames.putIfAbsent(kind, fieldsOf(items[0]))
                 used++
             }
             else -> skipped("*." + name.substringAfterLast('.', "").filter(Char::isLetterOrDigit).take(8))
@@ -159,6 +176,7 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
         name.startsWith("udsfile") -> ::addDay
         "healthstatusdata" in name -> ::addHealthStatus
         "summarizedactivities" in name -> ::addActivity
+        TRAINING.any { it in name } -> ::addTraining
         else -> null
     }
 
@@ -200,6 +218,30 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
         json.date()?.takeIf { value > 0 }?.let { reader.addHrv(it, value) }
     }
 
+    private fun addTraining(json: JSONObject) {
+        val stamp = json.moment("timestamp") ?: json.moment("updateTimestamp")
+        val date = json.date() ?: stamp?.atZone(zone)?.toLocalDate() ?: return
+        // A value can be worked out again much later, and still belongs to its own day.
+        val time = stamp?.takeIf { it.atZone(zone).toLocalDate() == date } ?: date.atTime(12, 0).atZone(zone).toInstant()
+        fun add(field: String, kind: DayValue, factor: Int = 1) {
+            val value = json.number(field)?.takeIf { it > 0 && it < 1e6 } ?: return
+            reader.add(time, kind, Math.round(value * factor).toInt())
+            training.merge(kind.key, 1, Int::plus)
+        }
+        if (json.optString("sport") != "CYCLING") add("vo2MaxValue", DayValue.VO2_MAX, DayValue.VO2_MAX.scale)
+        add("dailyTrainingLoadAcute", DayValue.LOAD)
+        add("dailyTrainingLoadChronic", DayValue.LOAD_USUAL)
+        add("raceTime5K", DayValue.RACE_5K)
+        add("raceTime10K", DayValue.RACE_10K)
+        add("raceTimeHalf", DayValue.RACE_HALF)
+        add("raceTimeMarathon", DayValue.RACE_MARATHON)
+        val status = TRAINING_STATUSES.indexOf(json.optString("trainingStatus").uppercase().trimEnd { it.isDigit() || it == '_' })
+        if (status >= 0) {
+            reader.add(time, DayValue.TRAINING_STATUS, status)
+            training.merge(DayValue.TRAINING_STATUS.key, 1, Int::plus)
+        }
+    }
+
     /** Most activities are also in a file of the watch. This adds the ones that were typed in by hand. */
     private fun addActivity(json: JSONObject) {
         val start = json.number("startTimeGmt") ?: json.number("beginTimestamp") ?: return
@@ -228,7 +270,10 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
 
     private fun JSONObject.time(key: String) = runCatching { LocalDateTime.parse(getString(key)).toInstant(ZoneOffset.UTC) }.getOrNull()
 
-    private fun JSONObject.date() = runCatching {
+    /** A time as milliseconds or as text, both in UTC. */
+    private fun JSONObject.moment(key: String) = number(key)?.takeIf { it > 1e11 }?.let { Instant.ofEpochMilli(it.toLong()) } ?: time(key)
+
+    private fun JSONObject.date() = number("calendarDate")?.takeIf { it > 1e11 }?.let { Instant.ofEpochMilli(it.toLong()).atZone(ZoneOffset.UTC).toLocalDate() } ?: runCatching {
         LocalDate.parse((optJSONObject("calendarDate")?.getString("date") ?: getString("calendarDate")).take(10))
     }.getOrNull()
 
@@ -241,6 +286,16 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
             .replace(Regex("[^/\\s]*@[^/_\\s]*"), "(email)")
             .replace(Regex("\\d{5,}")) { "…" + it.value.takeLast(4) }
             .filterNot(Char::isISOControl).take(120)
+
+        private val TRAINING = listOf("maxmetdata", "acutetrainingload", "racepredictions", "traininghistory")
+        private val INTERESTING = listOf("hydration", "abnormalhr", "fitnessage", "biometrics_latest", "userbiometrics")
+
+        /** Field names are fixed words of Garmin's. Anything that is not plain letters is left out, as it could be data. */
+        private fun fieldsOf(json: JSONObject, depth: Int = 0): String = json.keys().asSequence().filter { key -> key.length < 40 && key.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } && key.any(Char::isLetter) }
+            .take(30).joinToString { key ->
+                val inner = json.optJSONObject(key) ?: json.optJSONArray(key)?.optJSONObject(0)
+                if (inner == null || depth > 1) key else "$key(${fieldsOf(inner, depth + 1)})"
+            }
 
         /** What the files of one kind have in common: the letters of the last part of the name. */
         private fun kindOf(path: String): String = masked(path).substringAfterLast('/').substringBeforeLast('.').replace("(email)", "")

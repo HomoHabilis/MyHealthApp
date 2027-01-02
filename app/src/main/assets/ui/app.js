@@ -198,14 +198,18 @@ const App = (() => {
     return (parts[0] ? parts : parts.slice(1)).map((v, i) => i ? String(v).padStart(2, '0') : v).join(':');
   };
 
+  /** In the order of TRAINING_STATUSES in HealthReader.kt. */
+  const STATUSES = ['', 'Detraining', 'Recovery', 'Maintaining', 'Productive', 'Peaking', 'Overreaching', 'Unproductive', 'Strained', 'Paused'];
+
   /** What the watch works out after workouts. It does not repeat this every day, so this takes the newest of the last weeks. */
   function fitness(d) {
     const from = Insights.shift(d.days[0].date, -30), recent = d.days.filter(x => x.date >= from), newest = key => recent.find(x => x[key] != null);
-    const items = [], vo2max = newest('vo2max'), load = newest('load'), ready = d.days[0].readiness, recovered = newest('recoveredAt'), races = newest('race5k');
+    const items = [], vo2max = newest('vo2max'), load = newest('load'), ready = d.days[0].readiness, recovered = newest('recoveredAt'), races = newest('race5k'), status = recent.find(x => x.status > 0);
     if (vo2max) {
       const earlier = d.days.find(x => x.vo2max != null && x.date <= Insights.shift(vo2max.date, -28)), change = earlier && Math.round((vo2max.vo2max - earlier.vo2max) * 10) / 10;
       items.push(['VO2 max', number(vo2max.vo2max, 1), change == null ? `measured ${short(vo2max.date)}` : change ? `${number(Math.abs(change), 1)} ${change > 0 ? 'higher' : 'lower'} than a month before` : 'same as a month before', 'vo2max', vo2max.date]);
     }
+    if (status) items.push(['Training status', STATUSES[status.status], `on ${short(status.date)}`]);
     if (load) items.push(['Training load', number(load.load), load.loadUsual ? `your usual is ${number(load.loadUsual)}` : '', 'load', load.date]);
     if (ready != null) items.push(['Training readiness', number(ready), 'out of 100', 'readiness', d.days[0].date]);
     if (recovered) {

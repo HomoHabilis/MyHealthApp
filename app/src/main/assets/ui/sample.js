@@ -63,7 +63,7 @@ function sampleData(now = Date.now(), count = 45) {
     data.days.unshift({
       date, steps: curve.steps.reduce((a, b) => a + b, 0), resting: Math.round(around(56 + grams * 0.1, 3)),
       stress: Math.round(Insights.mean(stress)), bbHigh: Math.max(...battery), bbLow: Math.min(...battery), hr: range(curve.hr), bb: range(curve.bb),
-      vo2max: Math.round((47 - back * 0.03) * 10) / 10, readiness: Math.round(62 + Math.sin(back / 3) * 18), load: Math.round(420 + Math.sin(back / 6) * 90), loadUsual: 430,
+      vo2max: Math.round((47 - back * 0.03) * 10) / 10, readiness: Math.round(62 + Math.sin(back / 3) * 18), load: Math.round(420 + Math.sin(back / 6) * 90), loadUsual: 430, status: 4,
       moderate: 12 + back * 7 % 25, vigorous: back % 3 ? 0 : 20 + back % 11, recoveredAt: Math.round((back ? at(date, 30) : now + 14 * 3600000) / 60000), race5k: 1515 + back, race10k: 3150 + back * 2, raceHalf: 7050 + back * 5, raceMarathon: 15120 + back * 11,
     });
     if (random() < 0.35 && back) data.activities.unshift({ start: at(date, walk), sport: random() < 0.6 ? 1 : 2, minutes: Math.round(around(48, 20)), km: around(8, 4), hr: Math.round(around(146, 14)), kcal: Math.round(around(480, 160)) });

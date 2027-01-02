@@ -67,7 +67,12 @@ enum class DayValue(val key: String, val scale: Int = 1) {
     RACE_MARATHON("raceMarathon"),
     MODERATE_MINUTES("moderate"),
     VIGOROUS_MINUTES("vigorous"),
+
+    /** Garmin's word for how training goes, as the position in [TRAINING_STATUSES]. Only its export says it in words. */
+    TRAINING_STATUS("status"),
 }
+
+val TRAINING_STATUSES = listOf("NO_STATUS", "DETRAINING", "RECOVERY", "MAINTAINING", "PRODUCTIVE", "PEAKING", "OVERREACHING", "UNPRODUCTIVE", "STRAINED", "PAUSED")
 
 data class Nap(val start: Instant, val end: Instant)
 
@@ -258,6 +263,9 @@ class HealthReader(private val zone: ZoneId) {
     fun add(day: Day) {
         summaries[day.date] = summaries[day.date]?.filledFrom(day) ?: day
     }
+
+    /** A single value from Garmin Connect. The latest of a day counts, also against the files. */
+    fun add(time: Instant, kind: DayValue, value: Int) = dayValues.add(GarminTime.fromEpochSeconds(time.epochSecond), kind, value)
 
     /** A night as Garmin Connect summed it up, without the order of the stages. */
     fun addNight(start: Instant, end: Instant, deep: Duration?, light: Duration?, rem: Duration?, awake: Duration?, score: Int?) {

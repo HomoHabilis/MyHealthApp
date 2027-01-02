@@ -5,6 +5,7 @@ package io.github.homohabilis.myhealthapp
 
 import io.github.homohabilis.myhealthapp.garmin.Crc16
 import io.github.homohabilis.myhealthapp.garmin.Day
+import io.github.homohabilis.myhealthapp.garmin.DayValue
 import io.github.homohabilis.myhealthapp.garmin.GarminTime
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -72,8 +73,7 @@ class GarminExportTest {
         "DI_CONNECT/DI-Connect-User/broken_sleepData.json" to "[{".toByteArray(),
         "DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0-_Part1.zip" to zip("me_1.fit" to run(), "me_2.fit" to byteArrayOf(1, 2), "me_3.tcx" to byteArrayOf()),
         "DI_CONNECT/after.txt" to byteArrayOf(1),
-        "DI_CONNECT/DI-Connect-Metrics/MetricsMaxMetData_20250101_20250411_98765432.json" to "[]".toByteArray(),
-        "DI_CONNECT/DI-Connect-Metrics/MetricsMaxMetData_20250411_20250720_98765432.json" to "[]".toByteArray(),
+        "DI_CONNECT/98765432.json" to "[]".toByteArray(),
     )
 
     @Test
@@ -96,7 +96,7 @@ class GarminExportTest {
         assertEquals(5, reader.used)
         assertEquals(2, reader.damaged)
         assertEquals(listOf("DI-Connect-User/broken_sleepData.json", "me_2.fit"), reader.damagedFiles.map { it.substringBefore(": ") })
-        assertEquals(mapOf("*.tcx" to 1, "*.txt" to 1, "MetricsMaxMetData.json" to 2), reader.unused)
+        assertEquals(mapOf("*.tcx" to 1, "*.txt" to 1, "other.json" to 1), reader.unused)
     }
 
     private class Part(val name: String, val content: ByteArray, val method: Int = 8, val sizeBytes: Int = 4)
@@ -161,6 +161,28 @@ class GarminExportTest {
         val changed = read(zip("2_healthStatusData.json" to "[]".toByteArray()).also { file -> file[String(file, Charsets.ISO_8859_1).indexOf("PK\u0007\u0008") + 4]++ })
         assertEquals(listOf(1, 1), listOf(changed.used, changed.damaged))
         assertTrue(cut.cutOff)
+    }
+
+    @Test
+    fun `reads Garmin's training files`() {
+        val day = Instant.parse("2026-03-10T00:00:00Z").toEpochMilli()
+        val result = read(zip(
+            "MetricsMaxMetData_1.json" to """[{"calendarDate":"2026-03-10","updateTimestamp":"2026-03-10T09:00:00.0","sport":"RUNNING","vo2MaxValue":47.0},
+                {"calendarDate":"2026-03-10","updateTimestamp":"2026-05-01T09:00:00.0","sport":"CYCLING","vo2MaxValue":39.0}]""".toByteArray(),
+            "MetricsAcuteTrainingLoad_1.json" to """[{"calendarDate":$day,"timestamp":${day + 36_000_000},"dailyTrainingLoadAcute":300,"dailyTrainingLoadChronic":350},
+                {"calendarDate":$day,"timestamp":${day + 72_000_000},"dailyTrainingLoadAcute":410,"dailyTrainingLoadChronic":355}]""".toByteArray(),
+            "RunRacePredictions_1.json" to """[{"timestamp":"2026-03-10T08:00:00.0","raceTime5K":1500,"raceTimeMarathon":14400}]""".toByteArray(),
+            "TrainingHistory_1.json" to """[{"timestamp":${day + 36_000_000},"trainingStatus":"PRODUCTIVE_2"}]""".toByteArray(),
+            "RunRacePredictions_2.json" to """[{"someTime":5,"inner":{"a@b":1,"word":2}}]""".toByteArray(),
+            "HydrationLogFile_1.json" to """[{"valueInML":250.0}]""".toByteArray(),
+        ))
+        val expected = mapOf(
+            DayValue.VO2_MAX to 470, DayValue.LOAD to 410, DayValue.LOAD_USUAL to 355, DayValue.RACE_5K to 1500, DayValue.RACE_MARATHON to 14400, DayValue.TRAINING_STATUS to 4,
+        )
+        val day10 = result.result().days.single()
+        assertEquals(LocalDate.of(2026, 3, 10), day10.date)
+        assertEquals(expected, day10.values)
+        assertEquals(mapOf("HydrationLogFile.json" to "valueInML", "RunRacePredictions.json" to "someTime, inner(word)"), result.fieldNames)
     }
 
     @Test

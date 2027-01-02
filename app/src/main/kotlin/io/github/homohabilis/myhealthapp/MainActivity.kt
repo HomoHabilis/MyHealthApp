@@ -341,6 +341,11 @@ class MainActivity : Activity(), WatchSync.Events {
         onLog("Import: ${export.used} files used, ${export.damaged} damaged${if (export.cutOff) ", cut off" else ""}, ${data.days.size} days, ${data.curves.size} curves, ${data.nights.size} nights, ${data.activities.size} activities")
         for ((problem, count) in export.problems.entries.sortedByDescending { it.value }.take(MAX_PROBLEMS)) onLog("Import: $problem, $count times")
         export.damagedFiles.forEach { onLog("Could not read $it") }
+        val detailed = data.curves.mapTo(HashSet()) { it.date }
+        val bare = data.days.filter { (it.steps ?: 0) > 0 && it.date !in detailed }.map { it.date }
+        if (detailed.isNotEmpty()) onLog("Import: details from ${detailed.min()} to ${detailed.max()}, days with steps but without details: ${bare.groupingBy { it.year }.eachCount().toSortedMap()}, the newest ${bare.maxOrNull()}")
+        if (export.training.isNotEmpty()) onLog("Import: training values: ${export.training.entries.joinToString { "${it.key} x${it.value}" }}")
+        export.fieldNames.forEach { (kind, fields) -> onLog("Fields in $kind: $fields") }
         if (export.oddities.isNotEmpty()) onLog("Import: unusual but read: ${export.oddities.entries.joinToString { "${it.key} x${it.value}" }}")
         if (export.unused.isNotEmpty()) onLog("Import: not used: ${export.unused.entries.take(MAX_KINDS).joinToString { "${it.key} x${it.value}" }}")
         val first = (data.days.map { it.date } + data.nights.map { it.date }).minOrNull()
