@@ -8,3 +8,7 @@ local.properties
 *.keystore
 # Health data must never reach this public repository
 *.fit
+watch/bin/
+watch/developer_key.der
+key.pem
+app/src/main/assets/watch/

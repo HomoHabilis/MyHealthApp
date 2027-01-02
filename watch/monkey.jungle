@@ -1,0 +1,4 @@
+# The app for the watch.
+project.manifest = manifest.xml
+base.sourcePath = source
+base.resourcePath = resources

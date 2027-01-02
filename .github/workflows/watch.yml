@@ -1,0 +1,34 @@
+name: Watch app
+
+on:
+  push:
+    paths: ['watch/**', '.github/workflows/watch.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    env:
+      # Holds Garmin's SDK, its simulator and the device files.
+      IMAGE: ghcr.io/matco/connectiq-tester:v2.11.0
+    steps:
+      - uses: actions/checkout@v4
+      # Nothing depends on this key staying secret or the same: the watch accepts any key for a copied app.
+      - name: Create a developer key
+        run: |
+          openssl genrsa -out key.pem 4096
+          openssl pkcs8 -topk8 -inform PEM -outform DER -in key.pem -out watch/developer_key.der -nocrypt
+      - name: Build, test and take pictures
+        run: docker run --rm -v "$PWD/watch:/watch" -w /watch --entrypoint bash "$IMAGE" ci.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MyHealthApp-watch
+          path: watch/bin/MyHealthApp.prg
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: watch-pictures
+          path: watch/bin/*.png
