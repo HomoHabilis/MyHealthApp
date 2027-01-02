@@ -60,7 +60,7 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
     /** Can be called several times, for an export that came in parts. */
     fun add(input: InputStream) {
         val before = seen
-        if (!readZip(input, 0) && seen > before) cutOff = true
+        if (!readZip(ZipScanner(input), 0) && seen > before) cutOff = true
     }
 
     fun result(): HealthData {
@@ -69,8 +69,7 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
     }
 
     /** Returns whether the archive was there to its end. */
-    private fun readZip(input: InputStream, depth: Int): Boolean {
-        val zip = ZipScanner(input)
+    private fun readZip(zip: ZipScanner, depth: Int): Boolean {
         try {
             return readEntries(zip, depth)
         } finally {
@@ -86,6 +85,7 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
                 entry = zip.next() ?: return zip.complete
                 use(entry, depth)
                 zip.finish()
+                if (!entry.intact) problem(ZipScanner.DamagedException("Checksum differs from the archive's"), entry)
             } catch (e: InterruptedIOException) {
                 throw e
             } catch (e: IOException) {
@@ -111,7 +111,10 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
     private fun use(entry: ZipScanner.Entry, depth: Int) {
         val name = entry.name.substringAfterLast('/').lowercase()
         when {
-            name.endsWith(".zip") && depth < MAX_DEPTH -> if (!readZip(entry.content, depth + 1)) problem(ZipScanner.DamagedException("An inner archive has no end"), entry)
+            name.endsWith(".zip") && depth < MAX_DEPTH -> {
+                val inner = ZipScanner(entry.content)
+                if (!readZip(inner, depth + 1)) problem(ZipScanner.DamagedException("An inner archive has no end after ${inner.files} files and ${inner.bytes} bytes"), entry)
+            }
             name.endsWith(".fit") -> addFit(read(entry.content))
             name.endsWith(".json") -> {
                 val use = summaryReader(name) ?: return skipped(kindOf(entry.name))

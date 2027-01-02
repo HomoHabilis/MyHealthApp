@@ -155,6 +155,11 @@ class GarminExportTest {
         val cut = read(whole.copyOf(150_000))
         assertEquals(1, cut.result().activities.size)
         assertEquals(mapOf("The archive ends inside a file" to 1), cut.problems)
+        val short = read(zip("z.zip" to zip("me_1.fit" to run()).let { it.copyOf(it.size - 80) }, "2_healthStatusData.json" to "[]".toByteArray()))
+        assertTrue(short.problems.keys.single().startsWith("An inner archive has no end after 1 files and "))
+        assertEquals(listOf(2, false), listOf(short.used, short.cutOff))
+        val changed = read(zip("2_healthStatusData.json" to "[]".toByteArray()).also { file -> file[String(file, Charsets.ISO_8859_1).indexOf("PK\u0007\u0008") + 4]++ })
+        assertEquals(listOf(1, 1), listOf(changed.used, changed.damaged))
         assertTrue(cut.cutOff)
     }
 

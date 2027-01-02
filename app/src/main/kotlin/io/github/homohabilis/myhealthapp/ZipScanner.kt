@@ -22,12 +22,23 @@ class ZipScanner(private val input: InputStream) {
     class DamagedException(message: String) : IOException(message)
 
     /** [oddity] says what Java's ZipInputStream or Android's check of names would refuse here, if anything. */
-    class Entry(val name: String, val content: InputStream, val oddity: String? = null)
+    class Entry(val name: String, val content: InputStream, val oddity: String? = null) {
+        /** Known once the content was read to its end. False if it is not what was packed. */
+        val intact get() = (content as? Inflated)?.intact ?: true
+    }
 
     private val buffer = ByteArray(64 * 1024)
     private var position = 0
     private var limit = 0
     private var ended = false
+
+    /** How many bytes of the archive were looked at. */
+    var bytes = 0L
+        private set
+
+    /** How many files next() gave. */
+    var files = 0
+        private set
     private var current: InputStream? = null
 
     /** How often each [Entry.oddity] came up, also in folders and inner archives that are not reported. */
@@ -53,6 +64,7 @@ class ZipScanner(private val input: InputStream) {
             }
             val flags = u16(6)
             val method = u16(8)
+            val crc = u32(14)
             val packed = u32(18)
             val size = u32(22)
             val nameLength = u16(26)
@@ -77,7 +89,7 @@ class ZipScanner(private val input: InputStream) {
             if (name.endsWith('/')) continue
             val content = when {
                 flags and 1 != 0 -> Broken("An encrypted file")
-                method == DEFLATED -> Inflated()
+                method == DEFLATED -> Inflated(crc.takeIf { flags and SIZE_FOLLOWS == 0 })
                 method != STORED -> Broken("Compression method $method")
                 name.endsWith(".zip", ignoreCase = true) -> continue
                 flags and SIZE_FOLLOWS != 0 && packed == 0L -> Searched()
@@ -85,6 +97,7 @@ class ZipScanner(private val input: InputStream) {
                 else -> Counted(packed)
             }
             current = content
+            files++
             return Entry(name, content, oddity)
         }
         return null
@@ -146,7 +159,10 @@ class ZipScanner(private val input: InputStream) {
                 failure = e
                 throw e
             }
-            if (read < 0) ended = true else limit += read
+            if (read < 0) ended = true else {
+                limit += read
+                bytes += read
+            }
         }
         return true
     }
@@ -162,7 +178,11 @@ class ZipScanner(private val input: InputStream) {
         override fun read(target: ByteArray, offset: Int, length: Int): Int = throw DamagedException(problem)
     }
 
-    private inner class Inflated : Content() {
+    /** [expected] is the checksum of the content, or null if it comes after it. */
+    private inner class Inflated(private val expected: Long?) : Content() {
+        private val crc = CRC32()
+        var intact = true
+            private set
         private val inflater = Inflater(true)
         private var over = false
 
@@ -178,9 +198,15 @@ class ZipScanner(private val input: InputStream) {
                     val count = inflater.inflate(target, offset, length)
                     // The bytes that the inflater did not need belong to the next file.
                     position = limit - inflater.remaining
-                    if (count > 0) return count
+                    if (count > 0) {
+                        crc.update(target, offset, count)
+                        return count
+                    }
                     if (inflater.finished()) {
                         end()
+                        val follows = expected == null && ensure(8) && u16(0) == MARK && u16(2) == SIZE
+                        val packedCrc = expected ?: if (follows) u32(4) else crc.value
+                        intact = packedCrc == crc.value
                         return -1
                     }
                     if (inflater.needsDictionary()) throw DamagedException("Cannot unpack a file")
