@@ -5,11 +5,16 @@ const History = (() => {
   const { shift, mean, localDate } = Insights;
   const utc = date => new Date(`${date}T00:00:00Z`);
 
-  /** The dates of the day, week (from Monday) or month that holds the date. */
+  /** The dates of the day, week (from Monday) or month that holds the date. A year is twelve whole months and ends with the month of the date, so it is never almost empty in January. */
   function period(span, date) {
     let start = date, count = 1;
     if (span === 'week') { start = shift(date, -((utc(date).getUTCDay() + 6) % 7)); count = 7; }
     if (span === 'month') { start = `${date.slice(0, 8)}01`; count = new Date(Date.UTC(+date.slice(0, 4), +date.slice(5, 7), 0)).getUTCDate(); }
+    if (span === 'year') {
+      const [year, month] = date.split('-').map(Number), first = new Date(Date.UTC(year, month - 12, 1));
+      start = first.toISOString().slice(0, 10);
+      count = Math.round((Date.UTC(year, month, 1) - first) / 86400000);
+    }
     const dates = Array.from({ length: count }, (_, i) => shift(start, i));
     return { start, end: dates[count - 1], dates };
   }
@@ -17,8 +22,22 @@ const History = (() => {
   /** The last day of the period before (-1) or after (1), but never a day in the future. */
   function step(span, date, direction, today) {
     const { start, end } = period(span, date);
-    const moved = direction < 0 ? shift(start, -1) : period(span, shift(end, 1)).end;
+    const next = span === 'year' ? `${+end.slice(0, 4) + 1}${end.slice(4, 8)}01` : shift(end, 1);
+    const moved = direction < 0 ? shift(start, -1) : span === 'year' ? period('month', next).end : period(span, next).end;
     return moved > today ? today : moved;
+  }
+
+  /** One value per calendar month: the average of its days, or with sum their total. Null for months without data. */
+  function monthly(byDate, dates, sum) {
+    const months = [...new Set(dates.map(date => date.slice(0, 7)))], lists = Object.fromEntries(months.map(month => [month, []]));
+    for (const date of dates) if (byDate[date] != null) lists[date.slice(0, 7)].push(byDate[date]);
+    const join = list => {
+      if (!list.length) return null;
+      if (typeof list[0] === 'number') return sum ? list.reduce((a, b) => a + b) : mean(list);
+      // Heart rate and the like have a lowest, highest and average value, and blood pressure has two.
+      return Object.fromEntries(Object.keys(list[0]).map(part => [part, Math.round(mean(list.map(v => v[part])))]));
+    };
+    return { starts: months.map(month => `${month}-01`), values: months.map(month => join(lists[month])) };
   }
 
   const pick = (list, key) => Object.fromEntries(list.filter(x => x[key] != null).map(x => [x.date, x[key]]));
@@ -51,6 +70,6 @@ const History = (() => {
     }
   }
 
-  return { period, step, values };
+  return { period, step, monthly, values };
 })();
 if (typeof module !== 'undefined') module.exports = History;

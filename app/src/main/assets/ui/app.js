@@ -311,20 +311,22 @@ const App = (() => {
 
   // Trends
 
+  const RANGES = [[7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '1 year']];
+
   function trendsPage() {
     const d = data(), parts = [], end = today();
-    const dates = Array.from({ length: range }, (_, i) => Insights.shift(end, i - range + 1));
-    const chips = element(`<div class="chips">${[7, 30, 90].map(n => `<button class="chip" aria-pressed="${n === range}">${n} days</button>`).join('')}</div>`);
-    [...chips.children].forEach((chip, i) => { chip.onclick = () => { range = [7, 30, 90][i]; render(true); }; });
+    const dates = range === 365 ? History.period('year', end).dates.filter(date => date <= end) : Array.from({ length: range }, (_, i) => Insights.shift(end, i - range + 1));
+    const chips = element(`<div class="chips">${RANGES.map(([n, name]) => `<button class="chip" aria-pressed="${n === range}">${name}</button>`).join('')}</div>`);
+    [...chips.children].forEach((chip, i) => { chip.onclick = () => { range = RANGES[i][0]; render(true); }; });
     parts.push(chips);
-    const x = [[0, short(dates[0]), 'start'], [range - 1, 'Today', 'end']], labels = dates.map(short);
+    const x = [[0, short(dates[0]), 'start'], [dates.length - 1, 'Today', 'end']], labels = dates.map(short);
     for (const key of ['steps', 'sleep', 'score', 'resting', 'hrv', 'breathing', 'oxygen', 'stress', 'intensity', 'vo2max', 'fitnessAge', 'readiness', 'load', 'alerts', 'pressure', 'alcohol', 'water']) {
       const byDate = History.values(d, key), values = dates.map(date => byDate[date] ?? null), known = values.filter(v => v != null);
       if (!known.length) continue;
       const { title, unit = '', what = 'days' } = METRICS[key];
       parts.push(chartCard({
-        ...drawing(key, dates, values, x, labels), title, value: withUnit(averageOf(key, known), unit),
-        sub: known.length > 1 ? `average of ${known.length} ${what}` : `only one ${what === 'nights' ? 'night' : 'day'} so far`, open: () => openDetail(key, range === 7 ? 'week' : 'month', end),
+        ...(range === 365 ? yearDrawing(key, dates, byDate) : drawing(key, dates, values, x, labels)), title, value: withUnit(averageOf(key, known), unit),
+        sub: known.length > 1 ? `average of ${number(known.length)} ${what}` : `only one ${what === 'nights' ? 'night' : 'day'} so far`, open: () => openDetail(key, range === 7 ? 'week' : range === 365 ? 'year' : 'month', end),
       }));
     }
     const from = dates[0], sports = d.activities.filter(a => Insights.localDate(a.start) >= from);
@@ -349,11 +351,11 @@ const App = (() => {
     intensity: { title: 'Active minutes', unit: 'min', color: 'green', kind: 'bars', noDay: true, note: 'Minutes of hard effort count twice. The WHO advises at least 150 a week.' },
     vo2max: { title: 'VO2 max', color: 'green', kind: 'line', show: v => number(v, 1), noDay: true },
     fitnessAge: { title: 'Fitness age', unit: 'years', color: 'violet', kind: 'line', show: v => number(v, 1), noDay: true },
-    alerts: { title: 'Heart rate alerts', color: 'red', kind: 'bars', what: 'days with alerts', noDay: true, note: 'How often the watch warned of an unusual heart rate while you were resting, as far as your Garmin export goes.' },
+    alerts: { title: 'Heart rate alerts', sum: true, color: 'red', kind: 'bars', what: 'days with alerts', noDay: true, note: 'How often the watch warned of an unusual heart rate while you were resting, as far as your Garmin export goes.' },
     readiness: { title: 'Training readiness', color: 'green', kind: 'line', noDay: true },
     load: { title: 'Training load', color: 'orange', kind: 'line', noDay: true },
     pressure: { title: 'Blood pressure', kind: 'pressure' },
-    alcohol: { title: 'Alcohol', unit: 'g', color: 'orange', kind: 'bars', what: 'days with drinks' },
+    alcohol: { title: 'Alcohol', sum: true, unit: 'g', color: 'orange', kind: 'bars', what: 'days with drinks' },
     water: { title: 'Water', unit: 'L', color: 'blue', kind: 'bars', show: v => number(v, 1) },
   };
   const showOf = key => METRICS[key].show ?? (v => number(v));
@@ -364,9 +366,18 @@ const App = (() => {
   }
 
   /** The chart, table and legend for one value per date. */
-  function drawing(key, dates, values, x, labels) {
+  function yearDrawing(key, dates, byDate) {
+    const { kind, sum, note } = METRICS[key], { starts, values } = History.monthly(byDate, dates, sum);
+    const names = starts.map(date => day(date, { month: 'short', year: 'numeric' }));
+    const result = drawing(key, starts, values, starts.map((date, i) => [i, day(date, { month: 'narrow' })]), names, names);
+    const meaning = kind === 'ranges' ? 'Each bar goes from the average lowest to the average highest value of a day in that month.' : sum ? 'Each bar is the total of a month.' : `Each ${kind === 'bars' ? 'bar' : 'point'} is the average of a month.`;
+    return { ...result, columns: ['Month', ...result.columns.slice(1)], note: [meaning, note].filter(Boolean).join(' ') };
+  }
+
+  /** names replaces the dates in the table. */
+  function drawing(key, dates, values, x, labels, names) {
     const { title, unit = '', color, kind } = METRICS[key], show = showOf(key), known = values.filter(v => v != null), after = unit && ` ${unit}`;
-    const common = { labels, x, label: title }, rows = cells => dates.map((date, i) => values[i] == null ? null : [short(date), ...cells(values[i])]).filter(Boolean).reverse();
+    const common = { labels, x, label: title }, rows = cells => dates.map((date, i) => values[i] == null ? null : [names?.[i] ?? short(date), ...cells(values[i])]).filter(Boolean).reverse();
     if (kind === 'pressure') return {
       columns: ['Day', 'Upper', 'Lower'], rows: rows(v => [v.sys, v.dia]),
       chart: Charts.line({ ...common, series: [{ color: 'blue', values: values.map(v => v?.sys) }, { color: 'aqua', values: values.map(v => v?.dia) }], dots: true, bridge: 10 }),
@@ -423,13 +434,14 @@ const App = (() => {
   function periodName(span, { start, end }) {
     const now = today();
     if (span === 'day') return [now, Insights.shift(now, -1)].includes(start) ? nameOfDay(start) : day(start, { weekday: 'short', day: 'numeric', month: 'short', year: start.slice(0, 4) === now.slice(0, 4) ? undefined : 'numeric' });
+    if (span === 'year') return `${day(start, { month: 'short', year: 'numeric' })} – ${day(end, { month: 'short', year: 'numeric' })}`;
     if (span === 'month') return day(start, { month: 'long', year: 'numeric' });
     return start <= now && now <= end ? 'This week' : `${short(start)} – ${short(end)}`;
   }
 
   function detailPage() {
     const d = data(), { key, span, date } = detail, metric = METRICS[key], parts = [], now = today();
-    const spans = [['day', 'Day'], ['week', 'Week'], ['month', 'Month']].filter(([id]) => id !== 'day' || !metric.noDay);
+    const spans = [['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].filter(([id]) => id !== 'day' || !metric.noDay);
     const chips = element(`<div class="chips">${spans.map(([id, name]) => `<button class="chip" aria-pressed="${id === span}">${name}</button>`).join('')}</div>`);
     [...chips.children].forEach((chip, i) => { chip.onclick = () => { detail.span = spans[i][0]; render(); }; });
 
@@ -455,14 +467,15 @@ const App = (() => {
     const x = shown.dates.map((each, i) => [i, span === 'week' ? day(each, { weekday: 'short' }) : String(i + 1)]).filter(([i]) => span === 'week' || i % 7 === 0);
     const labels = shown.dates.map(each => day(each, { weekday: 'short', day: 'numeric', month: 'short' }));
     const what = metric.what ?? 'days';
-    parts.push(chartCard({ ...drawing(key, shown.dates, values, x, labels), title: 'Average', value: withUnit(averageOf(key, known), metric.unit), sub: known.length > 1 ? `of ${known.length} ${what}` : `only one ${what === 'nights' ? 'night' : 'day'} with data` }));
+    parts.push(chartCard({ ...(span === 'year' ? yearDrawing(key, shown.dates, byDate) : drawing(key, shown.dates, values, x, labels)), title: 'Average', value: withUnit(averageOf(key, known), metric.unit), sub: known.length > 1 ? `of ${number(known.length)} ${what}` : `only one ${what === 'nights' ? 'night' : 'day'} with data` }));
 
+    const when = date => span === 'year' ? day(date, { day: 'numeric', month: 'short', year: 'numeric' }) : short(date);
     const before = valuesIn(History.period(span, Insights.shift(shown.start, -1)).dates).filter(v => v != null);
     const tiles = [];
     if (metric.kind !== 'pressure') {
       const extreme = (sign, pick) => shown.dates.filter(each => byDate[each] != null).reduce((a, b) => sign * pick(byDate[b]) > sign * pick(byDate[a]) ? b : a);
       const high = v => v.high ?? v, low = v => v.low ?? v, top = extreme(1, high), bottom = extreme(-1, low);
-      tiles.push(['Highest', showOf(key)(high(byDate[top])), short(top)], ['Lowest', showOf(key)(low(byDate[bottom])), short(bottom)]);
+      tiles.push(['Highest', showOf(key)(high(byDate[top])), when(top)], ['Lowest', showOf(key)(low(byDate[bottom])), when(bottom)]);
     }
     if (before.length) tiles.push([`Previous ${span}, average`, averageOf(key, before), `${before.length} of ${History.period(span, Insights.shift(shown.start, -1)).dates.length} ${what === 'nights' ? 'nights' : 'days'}`]);
     if (tiles.length) parts.push(element(`<div class="tiles">${tiles.map(([name, value, sub]) => `<div class="tile"><p>${name}</p><p class="figure">${withUnit(value, metric.unit)}</p><p>${sub}</p></div>`).join('')}</div>`));
