@@ -21,13 +21,17 @@ class ZipScanner(private val input: InputStream) {
     /** Something is wrong with one file. The message never holds its name, because it goes into the log. */
     class DamagedException(message: String) : IOException(message)
 
-    class Entry(val name: String, val content: InputStream)
+    /** [oddity] says what Java's ZipInputStream or Android's check of names would refuse here, if anything. */
+    class Entry(val name: String, val content: InputStream, val oddity: String? = null)
 
     private val buffer = ByteArray(64 * 1024)
     private var position = 0
     private var limit = 0
     private var ended = false
     private var current: InputStream? = null
+
+    /** How often each [Entry.oddity] came up, also in folders and inner archives that are not reported. */
+    val oddities = sortedMapOf<String, Int>()
 
     /** What the stream itself reported, as opposed to one damaged file. Nothing can be read after it. */
     var failure: IOException? = null
@@ -63,6 +67,13 @@ class ZipScanner(private val input: InputStream) {
             val extra = ByteArray(extraLength)
             for (i in extra.indices) extra[i] = (if (ensure(1)) buffer[position++] else break)
             complete = false
+            val oddity = when {
+                method == STORED && flags and SIZE_FOLLOWS != 0 -> "uncompressed, with its size after it"
+                packed == LONG_SIZE || size == LONG_SIZE -> "size in the long format"
+                name.startsWith('/') || ".." in name.split('/') -> "unusual path"
+                else -> null
+            }
+            if (oddity != null) oddities.merge(oddity, 1, Int::plus)
             if (name.endsWith('/')) continue
             val content = when {
                 flags and 1 != 0 -> Broken("An encrypted file")
@@ -74,7 +85,7 @@ class ZipScanner(private val input: InputStream) {
                 else -> Counted(packed)
             }
             current = content
-            return Entry(name, content)
+            return Entry(name, content, oddity)
         }
         return null
     }

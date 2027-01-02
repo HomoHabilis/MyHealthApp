@@ -340,6 +340,9 @@ class MainActivity : Activity(), WatchSync.Events {
         val data = export.result()
         onLog("Import: ${export.used} files used, ${export.damaged} damaged${if (export.cutOff) ", cut off" else ""}, ${data.days.size} days, ${data.curves.size} curves, ${data.nights.size} nights, ${data.activities.size} activities")
         for ((problem, count) in export.problems.entries.sortedByDescending { it.value }.take(MAX_PROBLEMS)) onLog("Import: $problem, $count times")
+        export.damagedFiles.forEach { onLog("Could not read $it") }
+        if (export.oddities.isNotEmpty()) onLog("Import: unusual but read: ${export.oddities.entries.joinToString { "${it.key} x${it.value}" }}")
+        if (export.unused.isNotEmpty()) onLog("Import: not used: ${export.unused.entries.take(MAX_KINDS).joinToString { "${it.key} x${it.value}" }}")
         val first = (data.days.map { it.date } + data.nights.map { it.date }).minOrNull()
         if (first == null && data.activities.isEmpty()) return "No health data in this file. Choose the ZIP file that Garmin sent you."
         store.saveHistory(data)
@@ -464,6 +467,7 @@ class MainActivity : Activity(), WatchSync.Events {
         const val WATCH_APP = "watch/MyHealthApp.prg"
         const val WATCH_PATIENCE = 20L
         const val MAX_PROBLEMS = 8
+        const val MAX_KINDS = 80
         const val MAX_LOG_LINES = 1000
         const val LIGHT_BARS =
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS

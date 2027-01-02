@@ -45,6 +45,15 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
 
     /** What went wrong and how often, without names or values. */
     val problems = sortedMapOf<String, Int>()
+
+    /** The first damaged files by name, each with the reason. Names are shortened by [masked]. */
+    val damagedFiles = mutableListOf<String>()
+
+    /** Kinds of files that this app does not use, and how many there are. */
+    val unused = sortedMapOf<String, Int>()
+
+    /** Valid but unusual ways in which the archive was written. */
+    val oddities = sortedMapOf<String, Int>()
     private var seen = 0
     private val manual = mutableListOf<Activity>()
 
@@ -62,10 +71,19 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
     /** Returns whether the archive was there to its end. */
     private fun readZip(input: InputStream, depth: Int): Boolean {
         val zip = ZipScanner(input)
+        try {
+            return readEntries(zip, depth)
+        } finally {
+            for ((oddity, count) in zip.oddities) oddities.merge(oddity, count, Int::plus)
+        }
+    }
+
+    private fun readEntries(zip: ZipScanner, depth: Int): Boolean {
         while (true) {
+            var entry: ZipScanner.Entry? = null
             if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
             try {
-                val entry = zip.next() ?: return zip.complete
+                entry = zip.next() ?: return zip.complete
                 use(entry, depth)
                 zip.finish()
             } catch (e: InterruptedIOException) {
@@ -74,17 +92,17 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
                 // A damaged file must not hide the ones after it. An archive inside another one leaves it to that one.
                 if (zip.failure != null) {
                     if (depth > 0) throw e
-                    problem(e)
+                    problem(e, entry)
                     return false
                 }
-                problem(e)
+                problem(e, entry)
                 zip.giveUp()
             } catch (e: ProtocolException) {
-                problem(e)
+                problem(e, entry)
             } catch (e: JSONException) { // not a RuntimeException on Android
-                problem(e)
+                problem(e, entry)
             } catch (e: RuntimeException) {
-                problem(e)
+                problem(e, entry)
             }
             if (++seen % 25 == 0) onProgress(seen)
         }
@@ -93,20 +111,30 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
     private fun use(entry: ZipScanner.Entry, depth: Int) {
         val name = entry.name.substringAfterLast('/').lowercase()
         when {
-            name.endsWith(".zip") && depth < MAX_DEPTH -> if (!readZip(entry.content, depth + 1)) problem(ZipScanner.DamagedException("An inner archive has no end"))
+            name.endsWith(".zip") && depth < MAX_DEPTH -> if (!readZip(entry.content, depth + 1)) problem(ZipScanner.DamagedException("An inner archive has no end"), entry)
             name.endsWith(".fit") -> addFit(read(entry.content))
-            name.endsWith(".json") -> summaryReader(name)?.let { use ->
+            name.endsWith(".json") -> {
+                val use = summaryReader(name) ?: return skipped(kindOf(entry.name))
                 for (item in items(JSONTokener(String(read(entry.content))).nextValue())) use(item)
                 used++
             }
+            else -> skipped("*." + name.substringAfterLast('.', "").filter(Char::isLetterOrDigit).take(8))
         }
     }
 
-    private fun problem(e: Exception) {
+    private fun skipped(kind: String) {
+        unused.merge(kind, 1, Int::plus)
+    }
+
+    private fun problem(e: Exception, entry: ZipScanner.Entry?) {
         damaged++
         // Only our own words: other messages can quote the file.
-        val text = if (e is ZipScanner.DamagedException || e is ProtocolException) e.message!! else e.javaClass.simpleName
+        val text = if (e is ZipScanner.DamagedException || e is ProtocolException) e.message!!
+            else "${e.javaClass.simpleName} at line ${e.stackTrace.firstOrNull { "GarminExport" in it.className }?.lineNumber}"
         problems.merge(text, 1, Int::plus)
+        if (entry != null && damagedFiles.size < MAX_NAMED) {
+            damagedFiles += "${masked(entry.name)}: $text${entry.oddity?.let { " ($it)" } ?: ""}"
+        }
     }
 
     private fun read(zip: InputStream): ByteArray {
@@ -117,7 +145,8 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
 
     private fun addFit(content: ByteArray) {
         val records = FitFile.parse(content, MESSAGES)
-        val type = FileType.of(records) ?: return
+        val type = FileType.of(records)
+            ?: return skipped("FIT type ${records.firstOrNull { it.message == 0 }?.int(0) ?: "unknown"}")
         reader.add(type, records)
         used++
     }
@@ -200,9 +229,23 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
         LocalDate.parse((optJSONObject("calendarDate")?.getString("date") ?: getString("calendarDate")).take(10))
     }.getOrNull()
 
-    private companion object {
-        const val MAX_DEPTH = 2
-        const val MAX_SIZE = 64 * 1024 * 1024
-        val MESSAGES = HealthReader.MESSAGES + 0 // the record that says what a file is
+    companion object {
+        /**
+         * A file name that can be shared: Garmin puts the email address and account number into it. Dates and the last
+         * four digits of numbers stay, so that the person can still find the file.
+         */
+        fun masked(path: String): String = path.split('/').takeLast(2).joinToString("/")
+            .replace(Regex("[^/\\s]*@[^/_\\s]*"), "(email)")
+            .replace(Regex("\\d{5,}")) { "…" + it.value.takeLast(4) }
+            .filterNot(Char::isISOControl).take(120)
+
+        /** What the files of one kind have in common: the letters of the last part of the name. */
+        private fun kindOf(path: String): String = masked(path).substringAfterLast('/').substringBeforeLast('.').replace("(email)", "")
+            .split('_', '-', ' ').map { part -> part.filter(Char::isLetter) }.filter { it.length > 2 }.joinToString("_").take(60).ifEmpty { "other" } + ".json"
+
+        private const val MAX_NAMED = 15
+        private const val MAX_DEPTH = 2
+        private const val MAX_SIZE = 64 * 1024 * 1024
+        private val MESSAGES = HealthReader.MESSAGES + 0 // the record that says what a file is
     }
 }

@@ -72,6 +72,8 @@ class GarminExportTest {
         "DI_CONNECT/DI-Connect-User/broken_sleepData.json" to "[{".toByteArray(),
         "DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0-_Part1.zip" to zip("me_1.fit" to run(), "me_2.fit" to byteArrayOf(1, 2), "me_3.tcx" to byteArrayOf()),
         "DI_CONNECT/after.txt" to byteArrayOf(1),
+        "DI_CONNECT/DI-Connect-Metrics/MetricsMaxMetData_20250101_20250411_98765432.json" to "[]".toByteArray(),
+        "DI_CONNECT/DI-Connect-Metrics/MetricsMaxMetData_20250411_20250720_98765432.json" to "[]".toByteArray(),
     )
 
     @Test
@@ -93,6 +95,8 @@ class GarminExportTest {
         assertEquals(1000.0, data.activities[1].distanceMeters!!, 0.0)
         assertEquals(5, reader.used)
         assertEquals(2, reader.damaged)
+        assertEquals(listOf("DI-Connect-User/broken_sleepData.json", "me_2.fit"), reader.damagedFiles.map { it.substringBefore(": ") })
+        assertEquals(mapOf("*.tcx" to 1, "*.txt" to 1, "MetricsMaxMetData.json" to 2), reader.unused)
     }
 
     private class Part(val name: String, val content: ByteArray, val method: Int = 8, val sizeBytes: Int = 4)
@@ -127,6 +131,7 @@ class GarminExportTest {
             val result = read(file)
             assertEquals(1, result.result().activities.size)
             assertEquals(listOf(2, 0, false), listOf(result.used, result.damaged, result.cutOff))
+            if (method == 0) assertTrue("uncompressed, with its size after it" in result.oddities)
         }
     }
 
@@ -151,6 +156,12 @@ class GarminExportTest {
         assertEquals(1, cut.result().activities.size)
         assertEquals(mapOf("The archive ends inside a file" to 1), cut.problems)
         assertTrue(cut.cutOff)
+    }
+
+    @Test
+    fun `names files without the account`() {
+        assertEquals("Uploaded/(email)_…4321.fit", GarminExport.masked("DI_CONNECT/Uploaded/some.one+x@example.com_987654321.fit"))
+        assertEquals("W/2026-01-01_2026-04-10_…4321_sleepData.json", GarminExport.masked("W/2026-01-01_2026-04-10_987654321_sleepData.json"))
     }
 
     @Test
