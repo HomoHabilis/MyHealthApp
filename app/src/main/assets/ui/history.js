@@ -23,8 +23,9 @@ const History = (() => {
 
   const pick = (list, key) => Object.fromEntries(list.filter(x => x[key] != null).map(x => [x.date, x[key]]));
 
-  function water(entries) {
-    const result = {};
+  /** Garmin's totals for the day, plus what was logged here. */
+  function water({ entries, days = [] }) {
+    const result = Object.fromEntries(days.filter(d => d.water).map(d => [d.date, d.water / 1000]));
     for (const e of entries) if (e.kind === 'water') result[localDate(e.time)] = (result[localDate(e.time)] ?? 0) + e.ml / 1000;
     return result;
   }
@@ -38,12 +39,12 @@ const History = (() => {
   /** Values by date. Drinks count for the evening they belong to, also after midnight. */
   function values(data, key) {
     switch (key) {
-      case 'hr': case 'bb': case 'steps': case 'resting': case 'stress': case 'vo2max': case 'readiness': case 'load': return pick(data.days, key);
+      case 'hr': case 'bb': case 'steps': case 'resting': case 'stress': case 'vo2max': case 'readiness': case 'load': case 'alerts': case 'fitnessAge': return pick(data.days, key);
       // As the WHO counts them, a vigorous minute is worth two moderate ones.
       case 'intensity': return Object.fromEntries(data.days.filter(d => d.moderate != null || d.vigorous != null).map(d => [d.date, (d.moderate ?? 0) + 2 * (d.vigorous ?? 0)]));
       case 'sleep': return Object.fromEntries(data.nights.map(n => [n.date, n.asleep / 60]));
       case 'score': case 'hrv': case 'breathing': case 'oxygen': return pick(data.nights, key);
-      case 'water': return water(data.entries);
+      case 'water': return water(data);
       case 'alcohol': return Object.fromEntries(Object.entries(Insights.alcoholByNight(data.entries)).map(([night, { grams }]) => [shift(night, -1), grams]));
       case 'pressure': return pressure(data.entries);
       default: throw new Error(`Unknown measurement ${key}`);

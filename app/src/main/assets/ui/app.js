@@ -204,13 +204,17 @@ const App = (() => {
   /** What the watch works out after workouts. It does not repeat this every day, so this takes the newest of the last weeks. */
   function fitness(d) {
     const from = Insights.shift(d.days[0].date, -30), recent = d.days.filter(x => x.date >= from), newest = key => recent.find(x => x[key] != null);
-    const items = [], vo2max = newest('vo2max'), load = newest('load'), ready = d.days[0].readiness, recovered = newest('recoveredAt'), races = newest('race5k'), status = recent.find(x => x.status > 0);
+    const items = [], vo2max = newest('vo2max'), load = newest('load'), ready = d.days[0].readiness, recovered = newest('recoveredAt'), races = newest('race5k'), status = recent.find(x => x.status > 0), age = newest('fitnessAge');
     if (vo2max) {
       const earlier = d.days.find(x => x.vo2max != null && x.date <= Insights.shift(vo2max.date, -28)), change = earlier && Math.round((vo2max.vo2max - earlier.vo2max) * 10) / 10;
       items.push(['VO2 max', number(vo2max.vo2max, 1), change == null ? `measured ${short(vo2max.date)}` : change ? `${number(Math.abs(change), 1)} ${change > 0 ? 'higher' : 'lower'} than a month before` : 'same as a month before', 'vo2max', vo2max.date]);
     }
     if (status) items.push(['Training status', STATUSES[status.status], `on ${short(status.date)}`]);
     if (load) items.push(['Training load', number(load.load), load.loadUsual ? `your usual is ${number(load.loadUsual)}` : '', 'load', load.date]);
+    if (age) {
+      const gap = age.age && Math.round((age.age - age.fitnessAge) * 10) / 10;
+      items.push(['Fitness age', number(age.fitnessAge, 1), gap ? `${number(Math.abs(gap), 1)} years ${gap > 0 ? 'younger' : 'older'} than you are` : '', 'fitnessAge', age.date]);
+    }
     if (ready != null) items.push(['Training readiness', number(ready), 'out of 100', 'readiness', d.days[0].date]);
     if (recovered) {
       const time = recovered.recoveredAt * 60000, left = time - Date.now();
@@ -314,7 +318,7 @@ const App = (() => {
     [...chips.children].forEach((chip, i) => { chip.onclick = () => { range = [7, 30, 90][i]; render(true); }; });
     parts.push(chips);
     const x = [[0, short(dates[0]), 'start'], [range - 1, 'Today', 'end']], labels = dates.map(short);
-    for (const key of ['steps', 'sleep', 'score', 'resting', 'hrv', 'breathing', 'oxygen', 'stress', 'intensity', 'vo2max', 'readiness', 'load', 'pressure', 'alcohol', 'water']) {
+    for (const key of ['steps', 'sleep', 'score', 'resting', 'hrv', 'breathing', 'oxygen', 'stress', 'intensity', 'vo2max', 'fitnessAge', 'readiness', 'load', 'alerts', 'pressure', 'alcohol', 'water']) {
       const byDate = History.values(d, key), values = dates.map(date => byDate[date] ?? null), known = values.filter(v => v != null);
       if (!known.length) continue;
       const { title, unit = '', what = 'days' } = METRICS[key];
@@ -344,6 +348,8 @@ const App = (() => {
     oxygen: { title: 'Blood oxygen in sleep', dayTitle: 'Blood oxygen', unit: '%', color: 'blue', kind: 'line', what: 'nights', hint: 'A wrist watch measures this only roughly, so look at the trend and not at single low values.' },
     intensity: { title: 'Active minutes', unit: 'min', color: 'green', kind: 'bars', noDay: true, note: 'Minutes of hard effort count twice. The WHO advises at least 150 a week.' },
     vo2max: { title: 'VO2 max', color: 'green', kind: 'line', show: v => number(v, 1), noDay: true },
+    fitnessAge: { title: 'Fitness age', unit: 'years', color: 'violet', kind: 'line', show: v => number(v, 1), noDay: true },
+    alerts: { title: 'Heart rate alerts', color: 'red', kind: 'bars', what: 'days with alerts', noDay: true, note: 'How often the watch warned of an unusual heart rate while you were resting, as far as your Garmin export goes.' },
     readiness: { title: 'Training readiness', color: 'green', kind: 'line', noDay: true },
     load: { title: 'Training load', color: 'orange', kind: 'line', noDay: true },
     pressure: { title: 'Blood pressure', kind: 'pressure' },
@@ -395,11 +401,15 @@ const App = (() => {
       const night = d.nights.find(n => n.date === date);
       return night ? [element(`<div class="tiles"><div class="tile"><p>Asleep</p><p class="figure">${hours(night.asleep)}</p></div><div class="tile"><p>In bed</p><p class="figure">${clock(night.start)}–${clock(night.end)}</p></div></div>`), stagesCard(d, night)] : [];
     }
-    if (!['water', 'alcohol', 'pressure'].includes(key)) return [curveCard(d, key, date)];
+    if (!['water', 'alcohol', 'pressure'].includes(key)) {
+      const { alerts, alertHigh } = key === 'hr' && d.days.find(x => x.date === date) || {};
+      return [curveCard(d, key, date), alerts ? element(`<section class="card"><h2>${alerts === 1 ? 'One heart rate alert' : `${alerts} heart rate alerts`}</h2><p class="sub">The watch warned of an unusual heart rate while you were resting${alerts === 1 ? `, at ${alertHigh} bpm` : `. The highest was ${alertHigh} bpm`}.</p></section>`) : null];
+    }
     // An evening with drinks runs from noon to noon.
     const first = key === 'alcohol' ? 12 : 0, own = e => key === 'alcohol' ? Insights.shift(Insights.nightOf(e.time), -1) : Insights.localDate(e.time);
     const entries = d.entries.filter(e => e.kind === key && own(e) === date);
-    if (!entries.length) return [];
+    const garmin = key === 'water' ? d.days.find(x => x.date === date)?.water : null, fromGarmin = garmin ? [element(`<section class="card"><h2>Logged with Garmin</h2><p class="figure">${number(garmin / 1000, 2)} <small>L</small></p></section>`)] : [];
+    if (!entries.length) return fromGarmin;
     if (key === 'pressure') return [entryRows(entries)];
     const { title, unit, color } = METRICS[key], values = Array(24).fill(0), labels = values.map((_, i) => hourName(i + first));
     for (const e of entries) values[(new Date(e.time).getHours() + 24 - first) % 24] += key === 'water' ? e.ml / 1000 : e.grams;
@@ -407,7 +417,7 @@ const App = (() => {
     return [chartCard({
       title, value: withUnit(show(values.reduce((a, b) => a + b)), unit), columns: ['Hour', title], rows: labels.map((name, i) => [name, show(values[i])]).filter((_, i) => values[i]),
       chart: Charts.bars({ values, labels, color, format: v => `${show(v)} ${unit}`, x: [0, 6, 12, 18, 23].map(i => [i, labels[i].slice(0, 2)]), label: `${title} by hour` }),
-    }), entryRows(entries)];
+    }), ...fromGarmin, entryRows(entries)];
   }
 
   function periodName(span, { start, end }) {

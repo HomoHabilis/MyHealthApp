@@ -70,6 +70,17 @@ enum class DayValue(val key: String, val scale: Int = 1) {
 
     /** Garmin's word for how training goes, as the position in [TRAINING_STATUSES]. Only its export says it in words. */
     TRAINING_STATUS("status"),
+
+    /** Water that was logged in Garmin Connect or on the watch, in milliliters. */
+    WATER("water"),
+
+    /** How often the watch warned of an unusual heart rate at rest, and the highest rate it warned of. */
+    HEART_ALERTS("alerts"),
+    HEART_ALERT_HIGHEST("alertHigh"),
+
+    /** Garmin's fitness age, and the real age on the same day. */
+    FITNESS_AGE("fitnessAge", 10),
+    AGE("age", 10),
 }
 
 val TRAINING_STATUSES = listOf("NO_STATUS", "DETRAINING", "RECOVERY", "MAINTAINING", "PRODUCTIVE", "PEAKING", "OVERREACHING", "UNPRODUCTIVE", "STRAINED", "PAUSED")

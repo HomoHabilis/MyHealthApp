@@ -43,3 +43,8 @@ test('days without heart rate are left out', () => {
 test('vigorous minutes count twice', () => {
   assert.deepEqual(History.values({ days: [{ date: 'a', moderate: 10, vigorous: 5 }, { date: 'b' }] }, 'intensity'), { a: 20 });
 });
+
+test('water adds up over Garmin and this app', () => {
+  const entries = [{ kind: 'water', time: Date.parse('2027-01-01T10:00:00Z'), ml: 250 }];
+  assert.deepEqual(History.values({ entries, days: [{ date: '2027-01-01', water: 500 }, { date: '2026-12-31', water: 1000 }, { date: '2026-12-30' }] }, 'water'), { '2027-01-01': 0.75, '2026-12-31': 1 });
+});

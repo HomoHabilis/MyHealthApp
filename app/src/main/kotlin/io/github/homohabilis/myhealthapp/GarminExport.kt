@@ -54,7 +54,7 @@ class GarminExport(private val zone: ZoneId, private val onProgress: (Int) -> Un
     /** Kinds of files that this app does not use, and how many there are. */
     val unused = sortedMapOf<String, Int>()
 
-    /** What the fields are called in files that may be worth reading, or that gave nothing. Never their values. */
+    /** What the fields are called in files that should have given values and did not. Never the values. */
     val fieldNames = sortedMapOf<String, String>()
 
     /** How many values came from Garmin's training files. */
@@ -64,6 +64,9 @@ class GarminExport(private val zone: ZoneId, private val onProgress: (Int) -> Un
     val oddities = sortedMapOf<String, Int>()
     private var seen = 0
     private val manual = mutableListOf<Activity>()
+    private val water = mutableMapOf<LocalDate, Double>()
+    private val alerts = mutableMapOf<LocalDate, MutableMap<String, Int>>()
+    private val knownWater = HashSet<String>()
 
     /** Can be called several times, for an export that came in parts. */
     fun add(input: InputStream) {
@@ -73,6 +76,12 @@ class GarminExport(private val zone: ZoneId, private val onProgress: (Int) -> Un
 
     fun result(): HealthData {
         manual.forEach(reader::add) // after the files, which know more
+        fun add(date: LocalDate, kind: DayValue, value: Int) = reader.add(noon(date), kind, value)
+        for ((date, amount) in water) Math.round(amount).toInt().takeIf { it > 0 }?.let { add(date, DayValue.WATER, it) }
+        for ((date, rates) in alerts) {
+            add(date, DayValue.HEART_ALERTS, rates.size)
+            add(date, DayValue.HEART_ALERT_HIGHEST, rates.values.max())
+        }
         return reader.read()
     }
 
@@ -127,15 +136,11 @@ class GarminExport(private val zone: ZoneId, private val onProgress: (Int) -> Un
             name.endsWith(".json") -> {
                 val kind = kindOf(entry.name)
                 val use = summaryReader(name)
-                if (use == null && INTERESTING.none { it in name }) return skipped(kind)
+                if (use == null) return skipped(kind)
                 val items = items(JSONTokener(String(read(entry.content))).nextValue())
-                if (use == null) {
-                    items.firstOrNull()?.let { fieldNames.putIfAbsent(kind, fieldsOf(it)) }
-                    return skipped(kind)
-                }
                 val before = training.values.sum()
                 items.forEach(use)
-                if (items.isNotEmpty() && TRAINING.any { it in name } && training.values.sum() == before) fieldNames.putIfAbsent(kind, fieldsOf(items[0]))
+                if (items.isNotEmpty() && COUNTED.any { it in name } && training.values.sum() == before) fieldNames.putIfAbsent(kind, fieldsOf(items[0]))
                 used++
             }
             else -> skipped("*." + name.substringAfterLast('.', "").filter(Char::isLetterOrDigit).take(8))
@@ -177,6 +182,9 @@ class GarminExport(private val zone: ZoneId, private val onProgress: (Int) -> Un
         "healthstatusdata" in name -> ::addHealthStatus
         "summarizedactivities" in name -> ::addActivity
         TRAINING.any { it in name } -> ::addTraining
+        "hydrationlog" in name -> ::addWater
+        "abnormalhrevents" in name -> ::addAlert
+        "fitnessagedata" in name -> ::addFitnessAge
         else -> null
     }
 
@@ -218,11 +226,43 @@ class GarminExport(private val zone: ZoneId, private val onProgress: (Int) -> Un
         json.date()?.takeIf { value > 0 }?.let { reader.addHrv(it, value) }
     }
 
+    private fun noon(date: LocalDate) = date.atTime(12, 0).atZone(zone).toInstant()
+
+    private fun count(kind: DayValue) = training.merge(kind.key, 1, Int::plus)
+
+    /** Also holds corrections below zero, and entries that only estimate the sweat of an activity. */
+    private fun addWater(json: JSONObject) {
+        val amount = json.number("valueInML")?.takeIf { it != 0.0 && it > -1e5 && it < 1e5 } ?: return
+        val date = json.date() ?: return
+        val id = (json.optJSONObject("uuid") ?: json).optString("uuid")
+        if (id.isNotEmpty() && !knownWater.add(id)) return // neighbouring files can overlap
+        water.merge(date, amount, Double::plus)
+        count(DayValue.WATER)
+    }
+
+    private fun addAlert(json: JSONObject) {
+        val rate = json.whole("abnormalHrValue")?.takeIf { it in 20..250 } ?: return
+        val time = json.moment("abnormalHrEventGMT")
+        val date = json.date() ?: time?.atZone(zone)?.toLocalDate() ?: return
+        val ofDay = alerts.getOrPut(date) { mutableMapOf() }
+        if (ofDay.put(time?.toString() ?: "#${ofDay.size}", rate) == null) count(DayValue.HEART_ALERTS)
+    }
+
+    private fun addFitnessAge(json: JSONObject) {
+        val time = json.moment("asOfDateGmt") ?: json.moment("createTimestamp")
+            ?: runCatching { noon(LocalDate.parse(json.getString("asOfDateGmt").take(10))) }.getOrNull() ?: return
+        for ((field, kind) in listOf("currentBioAge" to DayValue.FITNESS_AGE, "chronologicalAge" to DayValue.AGE)) {
+            val age = json.number(field)?.takeIf { it in 5.0..120.0 } ?: continue
+            reader.add(time, kind, Math.round(age * kind.scale).toInt())
+            count(kind)
+        }
+    }
+
     private fun addTraining(json: JSONObject) {
         val stamp = json.moment("timestamp") ?: json.moment("updateTimestamp")
         val date = json.date() ?: stamp?.atZone(zone)?.toLocalDate() ?: return
         // A value can be worked out again much later, and still belongs to its own day.
-        val time = stamp?.takeIf { it.atZone(zone).toLocalDate() == date } ?: date.atTime(12, 0).atZone(zone).toInstant()
+        val time = stamp?.takeIf { it.atZone(zone).toLocalDate() == date } ?: noon(date)
         fun add(field: String, kind: DayValue, factor: Int = 1) {
             val value = json.number(field)?.takeIf { it > 0 && it < 1e6 } ?: return
             reader.add(time, kind, Math.round(value * factor).toInt())
@@ -288,7 +328,7 @@ class GarminExport(private val zone: ZoneId, private val onProgress: (Int) -> Un
             .filterNot(Char::isISOControl).take(120)
 
         private val TRAINING = listOf("maxmetdata", "acutetrainingload", "racepredictions", "traininghistory")
-        private val INTERESTING = listOf("hydration", "abnormalhr", "fitnessage", "biometrics_latest", "userbiometrics")
+        private val COUNTED = TRAINING + listOf("hydrationlog", "abnormalhrevents", "fitnessagedata")
 
         /** Field names are fixed words of Garmin's. Anything that is not plain letters is left out, as it could be data. */
         private fun fieldsOf(json: JSONObject, depth: Int = 0): String = json.keys().asSequence().filter { key -> key.length < 40 && key.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } && key.any(Char::isLetter) }

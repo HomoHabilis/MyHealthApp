@@ -174,15 +174,21 @@ class GarminExportTest {
             "RunRacePredictions_1.json" to """[{"timestamp":"2026-03-10T08:00:00.0","raceTime5K":1500,"raceTimeMarathon":14400}]""".toByteArray(),
             "TrainingHistory_1.json" to """[{"timestamp":${day + 36_000_000},"trainingStatus":"PRODUCTIVE_2"}]""".toByteArray(),
             "RunRacePredictions_2.json" to """[{"someTime":5,"inner":{"a@b":1,"word":2}}]""".toByteArray(),
-            "HydrationLogFile_1.json" to """[{"valueInML":250.0}]""".toByteArray(),
+            "HydrationLogFile_1.json" to """[{"calendarDate":"2026-03-10","valueInML":500.0,"uuid":{"uuid":"a"}},{"calendarDate":"2026-03-10","valueInML":-250.0,"uuid":{"uuid":"b"}},
+                {"calendarDate":"2026-03-10","valueInML":0,"activityId":1,"estimatedSweatLossInML":900}]""".toByteArray(),
+            "HydrationLogFile_2.json" to """[{"calendarDate":"2026-03-10","valueInML":500.0,"uuid":{"uuid":"a"}}]""".toByteArray(),
+            "9_AbnormalHrEvents.json" to """[{"abnormalHrEventGMT":"2026-03-10T11:00:00.0","abnormalHrThresholdValue":100,"abnormalHrValue":108,"calendarDate":"2026-03-10"},
+                {"abnormalHrEventGMT":"2026-03-10T15:00:00.0","abnormalHrThresholdValue":100,"abnormalHrValue":103,"calendarDate":"2026-03-10"}]""".toByteArray(),
+            "9_fitnessAgeData.json" to """[{"asOfDateGmt":"2026-03-10T00:00:00.0","chronologicalAge":39,"currentBioAge":33.52}]""".toByteArray(),
         ))
         val expected = mapOf(
             DayValue.VO2_MAX to 470, DayValue.LOAD to 410, DayValue.LOAD_USUAL to 355, DayValue.RACE_5K to 1500, DayValue.RACE_MARATHON to 14400, DayValue.TRAINING_STATUS to 4,
+            DayValue.WATER to 250, DayValue.HEART_ALERTS to 2, DayValue.HEART_ALERT_HIGHEST to 108, DayValue.FITNESS_AGE to 335, DayValue.AGE to 390,
         )
         val day10 = result.result().days.single()
         assertEquals(LocalDate.of(2026, 3, 10), day10.date)
         assertEquals(expected, day10.values)
-        assertEquals(mapOf("HydrationLogFile.json" to "valueInML", "RunRacePredictions.json" to "someTime, inner(word)"), result.fieldNames)
+        assertEquals(mapOf("HydrationLogFile.json" to "calendarDate, valueInML, uuid(uuid)", "RunRacePredictions.json" to "someTime, inner(word)"), result.fieldNames)
     }
 
     @Test
