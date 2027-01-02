@@ -13,9 +13,17 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.zip.CRC32
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The layout follows what others found in real exports. All numbers are invented. */
@@ -85,6 +93,63 @@ class GarminExportTest {
         assertEquals(1000.0, data.activities[1].distanceMeters!!, 0.0)
         assertEquals(5, reader.used)
         assertEquals(2, reader.damaged)
+    }
+
+    private class Part(val name: String, val content: ByteArray, val method: Int = 8, val sizeBytes: Int = 4)
+
+    /** An archive with the sizes after each file, as programs write it that send the file while they make it. */
+    private fun streamed(vararg parts: Part) = ByteArrayOutputStream().also { out ->
+        fun little(value: Long, bytes: Int) = repeat(bytes) { out.write((value shr (8 * it)).toInt()) }
+        for (part in parts) {
+            val packed = if (part.method == 0) part.content else Deflater(9, true).run {
+                setInput(part.content)
+                finish()
+                ByteArray(part.content.size + 100).let { it.copyOf(deflate(it)) }
+            }
+            little(0x04034B50, 4); little(20, 2); little(8, 2); little(part.method.toLong(), 2); little(0, 16)
+            little(part.name.length.toLong(), 2); little(0, 2)
+            out.write(part.name.toByteArray())
+            out.write(packed)
+            little(0x08074B50, 4); little(CRC32().apply { update(part.content) }.value, 4)
+            little(packed.size.toLong(), part.sizeBytes); little(part.content.size.toLong(), part.sizeBytes)
+        }
+        little(0x06054B50, 4); little(0, 18)
+    }.toByteArray()
+
+    private fun read(file: ByteArray) = GarminExport(ZoneId.of("Europe/Madrid")) {}.also { it.add(file.inputStream()) }
+
+    @Test
+    fun `reads archives that Java's own reader refuses`() {
+        for (method in listOf(0, 8)) for (sizeBytes in listOf(4, 8)) {
+            val inner = streamed(Part("me_1.fit", run(), method, 4))
+            val file = streamed(Part("/a/readme.txt", ByteArray(9), method, 4), Part("/a/inner.zip", inner, method, sizeBytes), Part("../2_healthStatusData.json", "[]".toByteArray(), method))
+            if (method == 0) assertThrows(ZipException::class.java) { ZipInputStream(file.inputStream()).use { while (it.nextEntry != null) Unit } }
+            val result = read(file)
+            assertEquals(1, result.result().activities.size)
+            assertEquals(listOf(2, 0, false), listOf(result.used, result.damaged, result.cutOff))
+        }
+    }
+
+    @Test
+    fun `keeps what is readable in a damaged archive`() {
+        val inner = zip("big.txt" to Random(1).nextBytes(200_000), "me_1.fit" to run())
+        val broken = inner.clone().also { for (i in 1000..1400) it[i] = 0x55 }
+        val outer = streamed(Part("x.zip", broken), Part("2_healthStatusData.json", "[]".toByteArray()))
+        val result = read(outer)
+        assertEquals(1, result.result().activities.size)
+        assertEquals(2, result.used)
+        assertFalse(result.cutOff)
+
+        // The compressed bytes of the outer file itself are damaged, or end too early.
+        val after = zip("y.zip" to inner, "2_healthStatusData.json" to "[]".toByteArray())
+        val hurt = read(after.clone().also { it[30 + "y.zip".length] = -1 })
+        assertEquals(1, hurt.used)
+        assertEquals(mapOf("Cannot unpack a file" to 1), hurt.problems)
+        val whole = zip("me_1.fit" to run(), "big.txt" to Random(1).nextBytes(200_000))
+        val cut = read(whole.copyOf(150_000))
+        assertEquals(1, cut.result().activities.size)
+        assertEquals(mapOf("The archive ends inside a file" to 1), cut.problems)
+        assertTrue(cut.cutOff)
     }
 
     @Test

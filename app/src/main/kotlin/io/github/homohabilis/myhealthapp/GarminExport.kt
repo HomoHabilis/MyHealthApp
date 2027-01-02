@@ -19,7 +19,6 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
-import java.util.zip.ZipInputStream
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -39,48 +38,75 @@ class GarminExport(zone: ZoneId, private val onProgress: (Int) -> Unit) {
         private set
     var damaged = 0
         private set
+
+    /** An archive stopped before its end, as after an interrupted download. */
+    var cutOff = false
+        private set
+
+    /** What went wrong and how often, without names or values. */
+    val problems = sortedMapOf<String, Int>()
     private var seen = 0
     private val manual = mutableListOf<Activity>()
 
     /** Can be called several times, for an export that came in parts. */
-    fun add(input: InputStream) = readZip(input, 0)
+    fun add(input: InputStream) {
+        val before = seen
+        if (!readZip(input, 0) && seen > before) cutOff = true
+    }
 
     fun result(): HealthData {
         manual.forEach(reader::add) // after the files, which know more
         return reader.read()
     }
 
-    private fun readZip(input: InputStream, depth: Int) {
-        val zip = ZipInputStream(input)
+    /** Returns whether the archive was there to its end. */
+    private fun readZip(input: InputStream, depth: Int): Boolean {
+        val zip = ZipScanner(input)
         while (true) {
             if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
-            val entry = zip.nextEntry ?: break
-            if (entry.isDirectory) continue
-            val name = entry.name.substringAfterLast('/').lowercase()
             try {
-                when {
-                    name.endsWith(".zip") && depth < MAX_DEPTH -> readZip(zip, depth + 1)
-                    name.endsWith(".fit") -> addFit(read(zip))
-                    name.endsWith(".json") -> summaryReader(name)?.let { use ->
-                        for (item in items(JSONTokener(String(read(zip))).nextValue())) use(item)
-                        used++
-                    }
-                }
+                val entry = zip.next() ?: return zip.complete
+                use(entry, depth)
+                zip.finish()
             } catch (e: InterruptedIOException) {
                 throw e
-            } catch (e: ProtocolException) {
-                damaged++
-            } catch (e: JSONException) { // not a RuntimeException on Android
-                damaged++
-            } catch (e: RuntimeException) {
-                damaged++
             } catch (e: IOException) {
-                // A broken archive inside the export must not hide the rest.
-                if (depth > 0 || !name.endsWith(".zip")) throw e
-                damaged++
+                // A damaged file must not hide the ones after it. An archive inside another one leaves it to that one.
+                if (zip.failure != null) {
+                    if (depth > 0) throw e
+                    problem(e)
+                    return false
+                }
+                problem(e)
+                zip.giveUp()
+            } catch (e: ProtocolException) {
+                problem(e)
+            } catch (e: JSONException) { // not a RuntimeException on Android
+                problem(e)
+            } catch (e: RuntimeException) {
+                problem(e)
             }
             if (++seen % 25 == 0) onProgress(seen)
         }
+    }
+
+    private fun use(entry: ZipScanner.Entry, depth: Int) {
+        val name = entry.name.substringAfterLast('/').lowercase()
+        when {
+            name.endsWith(".zip") && depth < MAX_DEPTH -> if (!readZip(entry.content, depth + 1)) problem(ZipScanner.DamagedException("An inner archive has no end"))
+            name.endsWith(".fit") -> addFit(read(entry.content))
+            name.endsWith(".json") -> summaryReader(name)?.let { use ->
+                for (item in items(JSONTokener(String(read(entry.content))).nextValue())) use(item)
+                used++
+            }
+        }
+    }
+
+    private fun problem(e: Exception) {
+        damaged++
+        // Only our own words: other messages can quote the file.
+        val text = if (e is ZipScanner.DamagedException || e is ProtocolException) e.message!! else e.javaClass.simpleName
+        problems.merge(text, 1, Int::plus)
     }
 
     private fun read(zip: InputStream): ByteArray {

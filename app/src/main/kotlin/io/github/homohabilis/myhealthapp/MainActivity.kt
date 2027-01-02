@@ -338,11 +338,13 @@ class MainActivity : Activity(), WatchSync.Events {
         for (file in files) (contentResolver.openInputStream(file) ?: throw IOException("No content")).use { export.add(it.buffered()) }
         onStatus("Putting your history together")
         val data = export.result()
-        onLog("Import: ${export.used} files used, ${export.damaged} damaged, ${data.days.size} days, ${data.curves.size} curves, ${data.nights.size} nights, ${data.activities.size} activities")
+        onLog("Import: ${export.used} files used, ${export.damaged} damaged${if (export.cutOff) ", cut off" else ""}, ${data.days.size} days, ${data.curves.size} curves, ${data.nights.size} nights, ${data.activities.size} activities")
+        for ((problem, count) in export.problems.entries.sortedByDescending { it.value }.take(MAX_PROBLEMS)) onLog("Import: $problem, $count times")
         val first = (data.days.map { it.date } + data.nights.map { it.date }).minOrNull()
         if (first == null && data.activities.isEmpty()) return "No health data in this file. Choose the ZIP file that Garmin sent you."
         store.saveHistory(data)
-        return "Imported %,d days, %,d nights and %,d activities.".format(data.days.size, data.nights.size, data.activities.size)
+        val result = "Imported %,d days, %,d nights and %,d activities.".format(data.days.size, data.nights.size, data.activities.size)
+        return if (export.cutOff) "$result The file ends too early, so download it again to get the rest." else result
     }
 
     // Events from the sync thread
@@ -461,6 +463,7 @@ class MainActivity : Activity(), WatchSync.Events {
         const val WATCH_ADDRESS = "watch-address"
         const val WATCH_APP = "watch/MyHealthApp.prg"
         const val WATCH_PATIENCE = 20L
+        const val MAX_PROBLEMS = 8
         const val MAX_LOG_LINES = 1000
         const val LIGHT_BARS =
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS

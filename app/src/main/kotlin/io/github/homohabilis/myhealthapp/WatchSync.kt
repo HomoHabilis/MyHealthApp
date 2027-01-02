@@ -265,7 +265,8 @@ class WatchSync(private val context: Context, private val store: HealthStore, pr
             val before = session.bytesMoved
             session.onPacket(value)
             // Not on every packet: a watch that waits for an answer repeats its messages forever.
-            if (gatt != null && session.bytesMoved != before) restartTimeout()
+            // And not after the last one, when nothing more is expected.
+            if (gatt != null && !resting && session.bytesMoved != before) restartTimeout()
         }
 
         override fun onCharacteristicWrite(connection: BluetoothGatt, target: BluetoothGattCharacteristic, status: Int) {
